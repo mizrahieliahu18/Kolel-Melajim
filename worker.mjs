@@ -175,7 +175,7 @@ async function api(r,e){
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
   const now=Math.floor(Date.now()/30000),code=String(b.code||'');
   if(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code))))return fail('Código del autenticador incorrecto',403);
-  if(typeof b.password!=='string'||b.password.length<12||b.password.length>128)return fail('Contraseña: 12 a 128 caracteres');
+  if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Contraseña: 8 a 128 caracteres');
   const hash=await password(e,b.password);
   const result=await one(e,"INSERT INTO staff(id,username,name,role,password) SELECT 'admin','admin','Administrador','admin',? WHERE NOT EXISTS(SELECT 1 FROM staff) RETURNING id",hash);
   if(!result)return fail('Ya configurado',409);
@@ -185,7 +185,7 @@ async function api(r,e){
  if(p==='/api/bootstrap'&&m==='POST'){
   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Falta configurar doble autenticación',503);
   if(!e.SETUP_SECRET||e.SETUP_SECRET.length<32||!equal(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
-  if(typeof b.password!=='string'||b.password.length<12||b.password.length>128)return fail('Contraseña: 12 a 128 caracteres');
+  if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Contraseña: 8 a 128 caracteres');
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   await run(e,"INSERT INTO staff(id,username,name,role,password) VALUES('admin','admin','Administrador','admin',?)",await password(e,b.password));return json({ok:true});
  }
@@ -252,7 +252,7 @@ async function api(r,e){
   }
  }
  if(p==='/api/password'&&m==='POST'){
-  if(typeof b.current!=='string'||b.current.length>128||typeof b.next!=='string'||b.next.length<12||b.next.length>128||!await throttle(e,'change:'+a.id,5,300)||!await verify(e,b.current,a.password))return fail('Contraseña incorrecta o nueva contraseña inválida',400);
+  if(typeof b.current!=='string'||b.current.length>128||typeof b.next!=='string'||b.next.length<8||b.next.length>128||!await throttle(e,'change:'+a.id,5,300)||!await verify(e,b.current,a.password))return fail('Contraseña incorrecta o nueva contraseña inválida',400);
   const hash=await password(e,b.next);
   await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
@@ -356,7 +356,7 @@ async function api(r,e){
   const name=String(b.name||'').trim(),username=String(b.username||'').trim().toLowerCase(),entry=b.entry,grace=Number(b.grace),rawWeekdays=b.weekdays??'0,1,2,3,4,5';
   const weekdays=typeof rawWeekdays==='string'&&/^([0-6])(,[0-6])*$/.test(rawWeekdays)?[...new Set(rawWeekdays.split(',').filter(d=>d!=='6'))].sort().join(','):'';
   const today=local().day,start=b.start_day??today,tracking=start>today?start:today;
-  if(!name||name.length>100||!/^[a-z0-9._-]{3,40}$/.test(username)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120||!weekdays||!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000||typeof b.password!=='string'||b.password.length<12||b.password.length>128)return fail('Revisa los datos: contraseña de 12 caracteres como mínimo y fecha de inicio válida.');
+  if(!name||name.length>100||!/^[a-z0-9._-]{3,40}$/.test(username)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120||!weekdays||!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000||typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Revisa los datos: contraseña de 8 caracteres como mínimo y fecha de inicio válida.');
   if(await one(e,'SELECT 1 FROM staff WHERE username=?',username))return fail('Usuario existente',409);
   const id=random();await e.DB.batch([q(e,"INSERT INTO staff(id,username,name,role,password,entry,weekdays,grace,start_day,tracking_start) VALUES(?,?,?,'employee',?,?,?,?,?,?)",id,username,name,await password(e,b.password),entry,weekdays,grace,start,tracking),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Alta',id,JSON.stringify({name,start,tracking}))]);return json({ok:true});
  }
