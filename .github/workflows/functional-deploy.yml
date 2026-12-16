@@ -51,3 +51,5 @@ jobs:
 # Excluir bajas del listado activo y detener nuevas jornadas.
 
 # Edición de perfiles, contraseñas visibles y reporte PDF.
+
+# Errores junto al campo y avisos en ventana emergente.

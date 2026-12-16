@@ -4,16 +4,68 @@ const tag=s=>'<span class="tag '+esc(s.replaceAll(' ','-'))+'">'+esc(s)+'</span>
 const trashIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6M14 10v6"/></svg>';
 const eyeIcon=hidden=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'+(hidden?'<path d="m3 3 18 18"/>':'')+'</svg>';
 function passwordEyes(){app.querySelectorAll('input[type=password]').forEach(input=>{if(input.dataset.hasEye)return;input.dataset.hasEye='true';const wrap=document.createElement('span');wrap.className='password-control';input.replaceWith(wrap);wrap.append(input);const b=document.createElement('button');b.type='button';b.className='password-eye';b.setAttribute('aria-label','Mostrar contraseña');b.innerHTML=eyeIcon(true);b.onclick=()=>{const show=input.type==='password';input.type=show?'text':'password';b.setAttribute('aria-label',show?'Ocultar contraseña':'Mostrar contraseña');b.innerHTML=eyeIcon(!show)};wrap.append(b)})}
-new MutationObserver(passwordEyes).observe(app,{childList:true,subtree:true});
+let feedbackId=0;
+function popupMessage(message,ok=false){
+ document.querySelector('#feedbackDialog')?.remove();
+ const dialog=document.createElement('dialog');dialog.id='feedbackDialog';dialog.className='feedback-dialog';
+ const title=document.createElement('h2');title.id='feedbackTitle';title.textContent=ok?'Listo':'No se pudo completar';
+ const body=document.createElement('p');body.id='feedbackBody';body.textContent=message;
+ const button=document.createElement('button');button.type='button';button.textContent='Entendido';
+ dialog.setAttribute('aria-labelledby',title.id);dialog.setAttribute('aria-describedby',body.id);dialog.append(title,body,button);document.body.append(dialog);
+ const previous=document.activeElement;button.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus()},{once:true});dialog.showModal();button.focus();
+}
+function clearFieldError(input){const id=input.dataset.errorId;if(id){document.getElementById(id)?.remove();const refs=(input.getAttribute('aria-describedby')||'').split(' ').filter(v=>v&&v!==id);if(refs.length)input.setAttribute('aria-describedby',refs.join(' '));else input.removeAttribute('aria-describedby');delete input.dataset.errorId}input.removeAttribute('aria-invalid')}
+function fieldError(input,message){if(!input)return;clearFieldError(input);const error=document.createElement('small');error.id='fieldError'+(++feedbackId);error.className='field-error';error.setAttribute('aria-live','polite');error.textContent=message;input.dataset.errorId=error.id;input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',((input.getAttribute('aria-describedby')||'')+' '+error.id).trim());const anchor=input.closest('.password-control')||input;anchor.after(error)}
+function fieldProblem(input){
+ if(input.disabled||['hidden','submit','button','reset'].includes(input.type))return '';
+ const value=String(input.value||''),v=input.validity;
+ if(v.valueMissing||(input.required&&!['checkbox','radio','file'].includes(input.type)&&!value.trim()))return 'Completa este campo.';
+ if(!value)return '';
+ if(v.badInput)return 'Escribe un valor válido.';
+ if(input.minLength>0&&value.length<input.minLength)return 'Escribe al menos '+input.minLength+' caracteres.';
+ if(input.maxLength>0&&value.length>input.maxLength)return 'Usa como máximo '+input.maxLength+' caracteres.';
+ if(v.patternMismatch)return input.name==='username'?'Usa de 3 a 40 caracteres: letras, números, espacios, punto, guion o guion bajo.':input.name==='code'?'Escribe el código de 6 dígitos.':'Revisa el formato de este campo.';
+ if(v.typeMismatch)return input.type==='email'?'Escribe un correo válido.':'Revisa el formato de este campo.';
+ if(v.rangeUnderflow)return 'El mínimo permitido es '+input.min+'.';
+ if(v.rangeOverflow)return 'El máximo permitido es '+input.max+'.';
+ if(v.stepMismatch)return 'Elige un valor válido para este campo.';
+ if(v.customError)return input.validationMessage;
+ if(input.name==='name'&&(value.trim().length>100))return 'Usa como máximo 100 caracteres.';
+ if(input.name==='start_day'&&input.form?.id==='staffForm'&&Date.parse(value)-Date.now()>366*86400000)return 'El inicio laboral no puede estar a más de un año.';
+ return '';
+}
+function validateForm(form){
+ let first;
+ for(const input of form.querySelectorAll('input,select,textarea')){clearFieldError(input);const problem=fieldProblem(input);if(problem){fieldError(input,problem);first ||= input}}
+ const confirmation=form.elements.namedItem('confirm'),password=form.elements.namedItem('next')||form.elements.namedItem('password');
+ if(confirmation&&password&&confirmation.value!==password.value){fieldError(confirmation,'Las contraseñas no coinciden.');first ||= confirmation}
+ if(first){first.focus();first.scrollIntoView({block:'center',behavior:'smooth'});return false}return true;
+}
+function formFailure(form,error){
+ const message=error.message||'No se pudo completar. Intenta nuevamente.';let name=error.field;
+ if(!name&&/contraseñas no coinciden/i.test(message))name='confirm';
+ if(!name&&/usuario (ya existe|existente)/i.test(message))name='username';
+ if(!name&&/no se puede cambiar su inicio/i.test(message))name='start_day';
+ if(!name&&/contraseña/i.test(message)&&form.id==='passwordForm')name='current';
+ if(!name&&/contraseña/i.test(message)&&['passkeyForm','removePasskey'].includes(form.id))name='password';
+ if(!name&&/frase de activación/i.test(message))name='secret';
+ const input=name&&form.elements.namedItem(name);
+ if(input){fieldError(input,message);input.focus();input.scrollIntoView({block:'center',behavior:'smooth'})}else popupMessage(message);
+}
+function prepareFeedbackForms(root){root.querySelectorAll('form').forEach(form=>{form.noValidate=true});}
+document.addEventListener('input',e=>{if(e.target.matches('input,select,textarea')){clearFieldError(e.target);if(e.target.name==='password'||e.target.name==='next'){const c=e.target.form?.elements.namedItem('confirm');if(c)clearFieldError(c)}}});
+document.addEventListener('focusout',e=>{const input=e.target;if(!input.matches('input,select,textarea')||!input.form||!input.value)return;const problem=fieldProblem(input);if(problem)fieldError(input,problem)});
+
+new MutationObserver(()=>{passwordEyes();prepareFeedbackForms(app)}).observe(app,{childList:true,subtree:true});
 let state,tab='report',month='',epoch=0,brand={name:'Kolel Melajim',logo:''},filter='',detailPage=0,reportSection='summary';
 const dateLabel=d=>new Intl.DateTimeFormat('es-MX',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
 const shortDate=d=>new Intl.DateTimeFormat('es-MX',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
 const initials=name=>name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join('');
 const logoMarkup=()=>brand.logo?'<img src="'+esc(brand.logo)+'" alt="Logotipo institucional">':'<img src="/brand-icon.svg" alt="Logotipo de Kolel Melajim">';
 function renderBrand(){document.title=brand.name+' · Asistencia';document.querySelector('#brandName').textContent=brand.name;document.querySelector('#brandMark').innerHTML=logoMarkup()}
-async function api(path,data){let r;try{r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});}catch{throw Error('No hay conexión. No se confirmó ningún registro; verifica tu historial al volver a conectarte.')}const j=await r.json();if(!r.ok){const e=Error(j.error||'Error');e.status=r.status;throw e}return j}
-function notice(msg,ok=false){let el=document.querySelector('#notice');if(!el){el=document.createElement('div');el.id='notice';el.setAttribute('role','status');app.prepend(el)}el.className='alert'+(ok?' success':'');el.textContent=msg}
-function bind(id,fn){document.querySelector('#'+id)?.addEventListener('submit',async e=>{e.preventDefault();const b=e.target.querySelector('button:not(.password-eye)');b.disabled=true;try{await fn(Object.fromEntries(new FormData(e.target)))}catch(err){notice(err.message)}finally{b.disabled=false}})}
+async function api(path,data){let r;try{r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});}catch{throw Error('No hay conexión. No se confirmó ningún registro; verifica tu historial al volver a conectarte.')}const j=await r.json();if(!r.ok){const e=Error(j.error||'Error');e.status=r.status;e.field=j.field;throw e}return j}
+function notice(msg,ok=false){popupMessage(msg,ok)}
+function bind(id,fn){const form=document.querySelector('#'+id);if(!form)return;form.noValidate=true;let pending=false;form.addEventListener('submit',async e=>{e.preventDefault();if(pending||!validateForm(form))return;const b=form.querySelector('button:not(.password-eye)');pending=true;if(b)b.disabled=true;try{await fn(Object.fromEntries(new FormData(form)))}catch(err){formFailure(form,err)}finally{pending=false;if(b)b.disabled=false}})}
 function click(id,fn){document.querySelector('#'+id)?.addEventListener('click',async()=>{try{await fn()}catch(e){notice(e.message)}})}
 const metrics=(s,interactive=false)=>'<div class="grid">'+[['Puntualidad',s.percent===null?'—':s.percent+'%','score',''],['Puntuales',s.punctual,'good','Puntual'],['Retardos',s.late,'late','Retardo'],['Sin registro',s.absent,'missing','Sin registro'],['No verificado',s.unverified??0,'unverified','No verificado']].map(([k,v,c,status])=>{const action=interactive&&status;return '<'+(action?'button type="button" data-category="'+esc(status)+'" aria-pressed="false"':'div')+' class="metric '+c+'"><small>'+(c==='score'?'':'<span class="dot '+c+'"></span>')+k+'</small><b>'+v+'</b></'+(action?'button':'div')+'>'}).join('')+'</div>';
 function categoryRecords(data){
@@ -48,7 +100,7 @@ function devicePosition(){return new Promise((resolve,reject)=>{if(!navigator.ge
 async function register(){
  let result=await api('checkin',{});
  if(result.location_required){
-  notice('No se reconoce la red institucional. Consultando tu ubicación una sola vez…');
+  
   let position;try{position=await devicePosition()}catch{position={unavailable:true}}
   result=await api('location-check',{token:result.token,...position});
  }

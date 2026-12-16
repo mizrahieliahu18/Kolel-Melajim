@@ -9,7 +9,7 @@ const localFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City
 const TZ='America/Mexico_City';
 const SECURITY={'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'geolocation=(self), camera=(), microphone=()','Strict-Transport-Security':'max-age=31536000'};
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...SECURITY,...headers}});
-const fail=(message,status=400)=>json({error:message},status);
+const fail=(message,status=400,field)=>json({error:message,...(field?{field}:{})},status);
 const hexTable=Array.from({length:256},(_,i)=>i.toString(16).padStart(2,'0'));const hex=b=>Array.from(new Uint8Array(b),v=>hexTable[v]).join('');
 const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const sha=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
@@ -253,7 +253,9 @@ async function api(r,e){
   }
  }
  if(p==='/api/password'&&m==='POST'){
-  if(typeof b.current!=='string'||b.current.length>128||typeof b.next!=='string'||b.next.length<8||b.next.length>128||!await throttle(e,'change:'+a.id,5,300)||!await verify(e,b.current,a.password))return fail('Contraseña incorrecta o nueva contraseña inválida',400);
+  if(typeof b.next!=='string'||b.next.length<8||b.next.length>128)return fail('La nueva contraseña debe tener entre 8 y 128 caracteres.',400,'next');
+  if(!await throttle(e,'change:'+a.id,5,300))return fail('Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',429);
+  if(typeof b.current!=='string'||b.current.length>128||!await verify(e,b.current,a.password))return fail('La contraseña actual no es correcta.',400,'current');
   const hash=await password(e,b.next);
   await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
@@ -357,11 +359,14 @@ async function api(r,e){
   const id=String(b.id||''),target=await one(e,"SELECT * FROM staff WHERE id=? AND role='employee' AND active=1",id);
   if(!target)return fail('Empleado no disponible',404);
   const name=String(b.name||'').trim(),username=String(b.username||'').trim().replace(/ +/g,' ').toLowerCase(),start=b.start_day||target.start_day;
+  if(!name||name.length>100)return fail('Escribe un nombre de 1 a 100 caracteres.',400,'name');
+  if(!/^[a-z0-9._ -]{3,40}$/.test(username))return fail('Usa de 3 a 40 caracteres: letras, números, espacios, punto, guion o guion bajo.',400,'username');
+  if(!validCivil(start)||Date.parse(start)-Date.parse(local().day)>366*86400000)return fail('Selecciona una fecha válida, como máximo a un año.',400,'start_day');
   if(!name||name.length>100||!/^[a-z0-9._ -]{3,40}$/.test(username)||!validCivil(start)||Date.parse(start)-Date.parse(local().day)>366*86400000)return fail('Revisa nombre, usuario y fecha de inicio');
   if(b.password!==undefined&&b.password!==''&&(typeof b.password!=='string'||b.password.length<8||b.password.length>128))return fail('La contraseña nueva requiere de 8 a 128 caracteres');
-  if(await one(e,'SELECT id FROM staff WHERE username=? AND id<>?',username,id))return fail('Ese usuario ya existe',409);
+  if(await one(e,'SELECT id FROM staff WHERE username=? AND id<>?',username,id))return fail('Ese usuario ya existe. Elige otro.',409,'username');
   const changedStart=start!==target.start_day;
-  if(changedStart&&(await one(e,'SELECT (SELECT COUNT(*) FROM attendance WHERE user_id=?)+(SELECT COUNT(*) FROM verification_failures WHERE user_id=?)+(SELECT COUNT(*) FROM incidents WHERE user_id=?) n',id,id,id)).n)return fail('Este empleado ya tiene registros; no se puede cambiar su inicio laboral',409);
+  if(changedStart&&(await one(e,'SELECT (SELECT COUNT(*) FROM attendance WHERE user_id=?)+(SELECT COUNT(*) FROM verification_failures WHERE user_id=?)+(SELECT COUNT(*) FROM incidents WHERE user_id=?) n',id,id,id)).n)return fail('Este empleado ya tiene registros; no se puede cambiar su inicio laboral',409,'start_day');
   const changePassword=!!b.password,hash=changePassword?await password(e,b.password):target.password;
   const tracking=changedStart?(start>local().day?start:local().day):target.tracking_start;
   const statements=[q(e,'UPDATE staff SET name=?,username=?,start_day=?,tracking_start=?,password=? WHERE id=?',name,username,start,tracking,hash,id)];
@@ -380,8 +385,11 @@ async function api(r,e){
   const name=String(b.name||'').trim(),username=String(b.username||'').trim().replace(/ +/g,' ').toLowerCase(),entry=b.entry,grace=Number(b.grace),rawWeekdays=b.weekdays??'0,1,2,3,4,5';
   const weekdays=typeof rawWeekdays==='string'&&/^([0-6])(,[0-6])*$/.test(rawWeekdays)?[...new Set(rawWeekdays.split(',').filter(d=>d!=='6'))].sort().join(','):'';
   const today=local().day,start=b.start_day??today,tracking=start>today?start:today;
+  if(!name||name.length>100)return fail('Escribe un nombre de 1 a 100 caracteres.',400,'name');
+  if(!/^[a-z0-9._ -]{3,40}$/.test(username))return fail('Usa de 3 a 40 caracteres: letras, números, espacios, punto, guion o guion bajo.',400,'username');
+  if(!validCivil(start)||Date.parse(start)-Date.parse(local().day)>366*86400000)return fail('Selecciona una fecha válida, como máximo a un año.',400,'start_day');
   if(!name||name.length>100||!/^[a-z0-9._ -]{3,40}$/.test(username)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120||!weekdays||!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000||typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Revisa los datos: contraseña de 8 caracteres como mínimo y fecha de inicio válida.');
-  if(await one(e,'SELECT 1 FROM staff WHERE username=?',username))return fail('Usuario existente',409);
+  if(await one(e,'SELECT 1 FROM staff WHERE username=?',username))return fail('Ese usuario ya existe. Elige otro.',409,'username');
   const id=random();await e.DB.batch([q(e,"INSERT INTO staff(id,username,name,role,password,entry,weekdays,grace,start_day,tracking_start) VALUES(?,?,?,'employee',?,?,?,?,?,?)",id,username,name,await password(e,b.password),entry,weekdays,grace,start,tracking),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Alta',id,JSON.stringify({name,start,tracking}))]);return json({ok:true});
  }
  if(p==='/api/schedules'&&m==='GET'){
