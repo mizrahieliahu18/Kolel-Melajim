@@ -1,0 +1,152 @@
+import {generateKeyPairSync,createHash,sign,randomBytes} from 'node:crypto';
+import {encodeCBOR} from '@levischuck/tiny-cbor';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,writeFileSync} from 'node:fs';
+import assert from 'node:assert/strict';
+import worker from './worker.mjs';
+import {totp,base32} from './mfa.mjs';
+const db=new DatabaseSync(':memory:');db.exec(readFileSync('schema.sql','utf8'));
+const wrap=(sql,args=[])=>({bind:(...p)=>wrap(sql,p),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
+const env={DB:{prepare:sql=>wrap(sql),batch:async statements=>{db.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());db.exec('COMMIT');return results}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'a'.repeat(64),SETUP_SECRET:'b'.repeat(64),ADMIN_TOTP_SECRET:base32(new TextEncoder().encode('12345678901234567890')),ASSETS:{fetch:async()=>new Response('publico')}};
+const origin='https://test.example';
+async function call(path,{data,ip='192.0.2.5',cookie='',authorization='',site=origin}={}){const r=await worker.fetch(new Request(origin+'/api/'+path,{method:data===undefined?'GET':'POST',headers:{'origin':site,'content-type':'application/json','CF-Connecting-IP':ip,cookie,authorization},body:data===undefined?undefined:JSON.stringify(data)}),env);const raw=r.headers.get('content-type')?.includes('json')?await r.json():new Uint8Array(await r.arrayBuffer());return {r,raw}}
+let checks=0;function expect(x,status){assert.equal(x.r.status,status,JSON.stringify(x.raw));checks++;return x.raw}
+expect(await call('bootstrap',{data:{secret:'wrong',password:'adminPassword123!'}}),403);
+expect(await call('bootstrap',{data:{secret:env.SETUP_SECRET,password:'adminPassword123!'}}),200);
+expect(await call('bootstrap',{data:{secret:env.SETUP_SECRET,password:'adminPassword123!'}}),409);
+assert.equal(await totp(env.ADMIN_TOTP_SECRET,1,8),'94287082'); // RFC 6238.
+expect(await call('login',{data:{username:'admin',password:'adminPassword123!'}}),401);
+const adminCode=await totp(env.ADMIN_TOTP_SECRET,Math.floor(Date.now()/30000));
+let res=await call('login',{data:{username:'admin',password:'adminPassword123!',code:adminCode}});expect(res,200);
+assert.ok(res.r.headers.get('set-cookie').startsWith('__Host-puntual=')&&res.r.headers.get('set-cookie').includes('HttpOnly')&&res.r.headers.get('set-cookie').includes('SameSite=Strict'));
+expect(await call('login',{data:{username:'admin',password:'adminPassword123!',code:adminCode}}),401);
+
+const admin=res.r.headers.get('set-cookie').split(';')[0];
+expect(await call('report'),401);
+expect(await call('export'),401);
+const asset=await worker.fetch(new Request(origin+'/'),env);assert.equal(asset.status,200);assert.ok(asset.headers.get('content-security-policy').includes("frame-ancestors 'none'"));
+for(const path of ['/worker.mjs','/schema.sql','/.git/config','/README.md','/test.mjs'])assert.equal((await worker.fetch(new Request(origin+path),env)).status,404);
+assert.equal((await worker.fetch(new Request(origin+'/api/report',{method:'DELETE',headers:{origin,cookie:admin}}),env)).status,405);
+assert.equal((await worker.fetch(new Request(origin+'/api/login',{method:'POST',headers:{origin,'content-type':'text/plain'},body:'{}'}),env)).status,415);
+assert.equal((await worker.fetch(new Request(origin+'/api/login',{method:'POST',headers:{origin,'content-type':'application/json'},body:JSON.stringify({x:'x'.repeat(5000)})}),env)).status,413);
+expect(await call('report?month=2099-01',{cookie:admin}),400);
+
+assert.equal(expect(await call('branding'),200).name,'Kolel Melajim');
+expect(await call('branding',{cookie:admin,data:{name:'Kolel Melajim',logo:'data:image/svg+xml;base64,AAAA'}}),400);
+const logo='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJ1sAAAAASUVORK5CYII=';
+expect(await call('branding',{cookie:admin,data:{name:'Kolel Melajim',logo}}),200);
+assert.equal(expect(await call('branding'),200).logo,logo);
+expect(await call('branding',{cookie:admin,data:{name:'Kolel Melajim'}}),200);
+assert.equal(expect(await call('branding'),200).logo,logo);
+expect(await call('branding',{cookie:admin,data:{name:'Kolel Melajim',logo:''}}),200);
+assert.equal(expect(await call('branding'),200).logo,'');
+
+expect(await call('network',{cookie:admin,data:{},site:'https://other.example'}),403);
+expect(await call('network',{cookie:admin,data:{}}),200);
+expect(await call('geofence',{cookie:admin,data:{lat:19.4,lon:-99.1,accuracy:100,radius:80}}),400);
+expect(await call('geofence',{cookie:admin,data:{lat:19.4,lon:-99.1,accuracy:8,radius:80}}),200);
+expect(await call('geofence',{cookie:admin}),200);
+async function newEmployee(username){
+ expect(await call('staff',{cookie:admin,data:{name:username,username,password:'employeePassword1!',entry:'23:59',grace:0,weekdays:'0,1,2,3,4,5,6'}}),200);
+ const res=await call('login',{data:{username,password:'employeePassword1!'}});expect(res,200);return res.r.headers.get('set-cookie').split(';')[0]
+}
+const employee=await newEmployee('daniel');
+expect(await call('staff',{cookie:employee}),403);
+expect(await call('branding',{cookie:employee,data:{name:'Cambio no autorizado'}}),403);
+expect(await call('geofence',{cookie:employee,data:{lat:1,lon:1,accuracy:1,radius:80}}),403);
+expect(await call('geofence',{cookie:employee}),403);
+const wifi=expect(await call('checkin',{cookie:employee,data:{at:'00:00'}}),200);
+assert.equal(wifi.proof,'Conexión autorizada');assert.notEqual(wifi.at,'00:00');
+expect(await call('checkin',{cookie:employee,data:{}}),409);
+const me=expect(await call('me',{cookie:employee}),200);assert.equal(me.summary.punctual,1);assert.equal(me.summary.absent,0);assert.equal(me.todayRecord.at,wifi.at);
+const sara=await newEmployee('sara');
+const away='192.0.2.8';
+async function challenge(cookie=sara){const c=expect(await call('checkin',{cookie,ip:away,data:{}}),200);assert.equal(c.location_required,true);return c.token}
+async function geo(token,point,cookie=sara){return call('location-check',{cookie,ip:away,data:{token,...point}})}
+expect(await geo('a'.repeat(64),{lat:19.4,lon:-99.1,accuracy:5}),403);
+const outside=await challenge();expect(await geo(outside,{lat:19.41012345,lon:-99.1,accuracy:5}),403);
+expect(await geo(outside,{lat:19.4,lon:-99.1,accuracy:5}),403);
+const pending=expect(await call('me',{cookie:sara}),200);assert.equal(pending.todayRecord,null);assert.equal(pending.summary.unverified,1);assert.equal(pending.summary.percent,0);assert.equal(pending.todayFailure.reason,'Fuera del perímetro');
+const imprecise=await challenge();expect(await geo(imprecise,{lat:19.4,lon:-99.1,accuracy:80}),403);
+const borderline=await challenge();expect(await geo(borderline,{lat:19.40065,lon:-99.1,accuracy:20}),403);
+const denied=await challenge();expect(await geo(denied,{unavailable:true}),403);
+const valid=await challenge();const location=expect(await geo(valid,{lat:19.40012345,lon:-99.10012345,accuracy:5,at:'00:00'}),200);
+assert.equal(location.proof,'Ubicación puntual');assert.notEqual(location.at,'00:00');
+const approved=expect(await call('me',{cookie:sara}),200);assert.equal(approved.todayRecord.at,location.at);assert.equal(approved.summary.punctual,1);assert.equal(approved.summary.unverified,0);
+const david=await newEmployee('david');const expire=await challenge(david);
+const disconnected=expect(await call('me',{cookie:david}),200);assert.equal(disconnected.todayRecord,null);assert.equal(disconnected.rows[0].status,'No verificado');assert.equal(disconnected.todayFailure.reason,'Verificación de ubicación iniciada, pendiente de completar');assert.ok(disconnected.rows[0].attempt);
+db.prepare("UPDATE location_challenges SET expires=0").run();expect(await geo(expire,{lat:19.4,lon:-99.1,accuracy:5},david),403);
+const fresh=await challenge(david);expect(await geo(fresh,{unavailable:true},david),403);
+const davidMe=expect(await call('me',{cookie:david}),200);assert.equal(davidMe.rows[0].status,'No verificado');assert.equal(davidMe.rows[0].at,'');assert.ok(davidMe.rows[0].attempt);
+expect(await call('request',{cookie:david,data:{reason:'Intento'}}),403);
+expect(await call('reviews',{cookie:admin}),404);
+expect(await call('review',{cookie:admin,data:{}}),404);
+expect(await call('correction',{cookie:admin,data:{}}),404);
+const list=expect(await call('report',{cookie:admin}),200);
+assert.equal(list.data.find(d=>d.user.username==='david').summary.unverified,1);
+assert.equal(list.data.find(d=>d.user.username==='sara').summary.punctual,1);
+const dump=JSON.stringify(['attendance','audit','attempts','settings','verification_failures','location_challenges'].map(t=>db.prepare('SELECT * FROM '+t).all()));
+assert.ok(!dump.includes('19.40012345')&&!dump.includes('-99.10012345')&&!dump.includes('19.41012345'));
+assert.ok(dump.includes('19.4')); // Solo referencia institucional.
+const saved=db.prepare('SELECT * FROM attendance WHERE user_id=?').get(me.user.id);
+db.prepare("UPDATE attendance SET at='00:00:00' WHERE user_id=?").run(me.user.id);
+expect(await call('report',{cookie:admin}),409);
+expect(await call('me',{cookie:employee}),409);
+expect(await call('export',{cookie:admin}),409);
+db.prepare('UPDATE attendance SET at=? WHERE user_id=?').run(saved.at,me.user.id);
+db.prepare('DELETE FROM attendance WHERE user_id=?').run(me.user.id);
+expect(await call('report',{cookie:admin}),409);
+db.prepare('INSERT INTO attendance VALUES(?,?,?,?,?,?)').run(saved.user_id,saved.day,saved.at,saved.proof,saved.status,saved.integrity);
+res=await call('export',{cookie:admin});expect(res,200);writeFileSync('test-report.xlsx',res.raw);
+expect(await call('export',{cookie:employee}),403);
+// Synthetic WebAuthn authenticator: real challenge, P-256 signing, validation, replay and UV tests.
+const {publicKey:pk,privateKey:sk}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+const jwk=pk.export({format:'jwk'}),cred=randomBytes(32),credentialID=cred.toString('base64url'),userHandle=Buffer.from(me.user.id).toString('base64url');
+const digest=v=>createHash('sha256').update(v).digest();
+const rpHash=digest('test.example'),num=n=>{const b=Buffer.alloc(4);b.writeUInt32BE(n);return b};
+const cose=encodeCBOR(new Map([[1,2],[3,-7],[-1,1],[-2,Buffer.from(jwk.x,'base64url')],[-3,Buffer.from(jwk.y,'base64url')]]));
+const authReg=Buffer.concat([rpHash,Buffer.from([0x45]),num(0),Buffer.alloc(16),Buffer.from([0,cred.length]),cred,cose]);
+const client=(type,challenge,origin='https://test.example')=>Buffer.from(JSON.stringify({type,challenge,origin,crossOrigin:false}));
+function registration(options){const cd=client('webauthn.create',options.challenge),ao=encodeCBOR(new Map([['fmt','none'],['attStmt',new Map()],['authData',authReg]]));return {id:credentialID,rawId:credentialID,type:'public-key',clientExtensionResults:{},response:{clientDataJSON:cd.toString('base64url'),attestationObject:Buffer.from(ao).toString('base64url'),transports:['internal']}}}
+function assertion(options,counter,flags=5,origin='https://test.example'){const cd=client('webauthn.get',options.challenge,origin),ad=Buffer.concat([rpHash,Buffer.from([flags]),num(counter)]);return {id:credentialID,rawId:credentialID,type:'public-key',clientExtensionResults:{},response:{clientDataJSON:cd.toString('base64url'),authenticatorData:ad.toString('base64url'),signature:sign('sha256',Buffer.concat([ad,digest(cd)]),sk).toString('base64url'),userHandle}}}
+expect(await call('passkey/register-options',{cookie:employee,data:{password:'wrong'}}),401);
+const reg=expect(await call('passkey/register-options',{cookie:employee,data:{password:'employeePassword1!'}}),200);
+expect(await call('passkey/register-verify',{cookie:sara,data:{id:reg.id,response:registration(reg.options)}}),403);
+expect(await call('passkey/register-verify',{cookie:employee,data:{id:reg.id,response:registration(reg.options)}}),200);
+expect(await call('passkey/register-verify',{cookie:employee,data:{id:reg.id,response:registration(reg.options)}}),403);
+assert.equal(expect(await call('passkey/status',{cookie:employee}),200).registered,true);
+const loginPk=expect(await call('passkey/login-options',{data:{}}),200);
+const validPK=await call('passkey/login-verify',{data:{id:loginPk.id,response:assertion(loginPk.options,1)}});expect(validPK,200);
+const pkCookie=validPK.r.headers.get('set-cookie').split(';')[0];assert.equal(expect(await call('me',{cookie:pkCookie}),200).user.id,me.user.id);
+expect(await call('passkey/login-verify',{data:{id:loginPk.id,response:assertion(loginPk.options,1)}}),401);
+let rejectPk=expect(await call('passkey/login-options',{data:{}}),200);
+expect(await call('passkey/login-verify',{data:{id:rejectPk.id,response:assertion(rejectPk.options,2,1)}}),401);
+rejectPk=expect(await call('passkey/login-options',{data:{}}),200);
+expect(await call('passkey/login-verify',{data:{id:rejectPk.id,response:assertion(rejectPk.options,2,5,'https://other.example')}}),401);
+rejectPk=expect(await call('passkey/login-options',{data:{}}),200);
+expect(await call('passkey/login-verify',{data:{id:rejectPk.id,response:assertion(rejectPk.options,1)}}),401);
+expect(await call('passkey/remove',{cookie:employee,data:{password:'employeePassword1!'}}),200);expect(await call('me',{cookie:pkCookie}),401);
+rejectPk=expect(await call('passkey/login-options',{data:{}}),200);
+expect(await call('passkey/login-verify',{data:{id:rejectPk.id,response:assertion(rejectPk.options,2)}}),401);
+expect(await call('logout',{cookie:employee,data:{}}),200);
+expect(await call('me',{cookie:employee}),401);
+// Historical month: verify order and separation with signed records through the real handler.
+const RealDate=Date, currentDay=me.today, pastMonth=new RealDate(Date.UTC(Number(currentDay.slice(0,4)),Number(currentDay.slice(5,7))-2,1)).toISOString().slice(0,7);
+const previousUser=await newEmployee('historico');
+const previousMe=expect(await call('me',{cookie:previousUser}),200);
+db.prepare("UPDATE staff SET start_day=?,tracking_start=?,entry='09:00' WHERE id=?").run(pastMonth+'-01',pastMonth+'-01',previousMe.user.id);
+function freeze(instant){globalThis.Date=class extends RealDate{constructor(...a){super(...(a.length?a:[instant]))}static now(){return instant}}}
+try{
+ freeze(RealDate.parse(pastMonth+'-01T13:50:00Z')); // 07:50 Mexico City.
+ assert.equal(expect(await call('checkin',{cookie:previousUser,data:{}}),200).status,'Puntual');
+ freeze(RealDate.parse(pastMonth+'-02T16:15:00Z')); // 10:15.
+ assert.equal(expect(await call('checkin',{cookie:previousUser,data:{}}),200).status,'Retardo');
+}finally{globalThis.Date=RealDate}
+const historical=expect(await call('report?month='+pastMonth,{cookie:admin}),200);
+const h=historical.data.find(x=>x.user.username==='historico');
+assert.equal(h.rows[0].day,pastMonth+'-01');assert.equal(h.rows[0].status,'Puntual');assert.equal(h.rows[1].status,'Retardo');
+assert.equal(h.summary.punctual,1);assert.equal(h.summary.late,1);assert.equal(h.summary.absent,h.rows.length-2-h.summary.paid);
+const oldExport=await call('export?month='+pastMonth,{cookie:admin});expect(oldExport,200);writeFileSync('test-history.xlsx',oldExport.raw);
+const newSecret=base32(crypto.getRandomValues(new Uint8Array(20)));env.ADMIN_TOTP_SECRET=newSecret;
+expect(await call('report',{cookie:admin}),401);
+console.log(checks+' verificaciones HTTP aprobadas + aserciones de seguridad, integridad, mes y privacidad');

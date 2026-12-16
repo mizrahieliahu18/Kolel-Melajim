@@ -1,0 +1,392 @@
+import {createHmac} from 'node:crypto';
+import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
+import {xlsx} from './xlsx.mjs';
+import {toHebrew,period as hebrewPeriod,periods,holiday,absenceEstimate,validCivil,civil} from './hebrew.mjs';
+import {decode32,totp} from './mfa.mjs';
+const enc=new TextEncoder();
+const localFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+const TZ='America/Mexico_City';
+const SECURITY={'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Permissions-Policy':'geolocation=(self), camera=(), microphone=()','Strict-Transport-Security':'max-age=31536000'};
+const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...SECURITY,...headers}});
+const fail=(message,status=400)=>json({error:message},status);
+const hexTable=Array.from({length:256},(_,i)=>i.toString(16).padStart(2,'0'));const hex=b=>Array.from(new Uint8Array(b),v=>hexTable[v]).join('');
+const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
+const sha=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
+const equal=(a,b)=>{if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;let x=0;for(let i=0;i<a.length;i++)x|=a.charCodeAt(i)^b.charCodeAt(i);return x===0};
+function hmac(secret,message){return createHmac('sha256',secret).update(message,'utf8').digest('hex')}
+async function password(e,p,salt=random()){const pepper=await hmac(e.CODE_SECRET,'password-v1:'+p);const key=await crypto.subtle.importKey('raw',enc.encode(pepper),'PBKDF2',false,['deriveBits']);return salt+':'+hex(await crypto.subtle.deriveBits({name:'PBKDF2',salt:enc.encode(salt),iterations:100000,hash:'SHA-256'},key,256))}
+async function verify(e,p,h){return h&&equal(await password(e,p,h.split(':')[0]),h)}
+const q=(e,s,...p)=>e.DB.prepare(s).bind(...p);
+const one=(e,s,...p)=>q(e,s,...p).first();
+const all=async(e,s,...p)=>(await q(e,s,...p).all()).results;
+const run=(e,s,...p)=>q(e,s,...p).run();
+const cookie=(v,age)=>'__Host-puntual='+v+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age='+age;
+function local(date=new Date()){const a=Object.fromEntries(localFormat.formatToParts(date).map(x=>[x.type,x.value]));return {day:a.year+'-'+a.month+'-'+a.day,time:a.hour+':'+a.minute+':'+a.second}}
+const weekday=d=>new Date(d+'T12:00:00Z').getUTCDay();
+const validMonth=m=>/^20\d{2}-(0[1-9]|1[0-2])$/.test(m);
+const min=t=>Number(t.slice(0,2))*60+Number(t.slice(3,5));
+const classify=(user,time)=>min(time)<=min(user.entry)+user.grace?'Puntual':'Retardo';
+const setting=async(e,k)=>(await one(e,'SELECT value FROM settings WHERE key=?',k))?.value;
+const ip=r=>r.headers.get('CF-Connecting-IP')||'';
+async function network(e,r){const v=ip(r);return !!v&&equal(await hmac(e.CODE_SECRET,'network:'+v),await setting(e,'network'))}
+const validPoint=(lat,lon)=>typeof lat==='number'&&typeof lon==='number'&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180;
+const validAccuracy=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0;
+function distance(a,b,c,d){const rad=x=>x*Math.PI/180;const h=Math.sin(rad(c-a)/2)**2+Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(rad(d-b)/2)**2;return 6371000*2*Math.asin(Math.sqrt(Math.max(0,Math.min(1,h))))}
+async function geofence(e){const v=await setting(e,'geofence');return v?JSON.parse(v):null}
+async function recordFailure(e,user,now,reason){await run(e,"INSERT INTO verification_failures VALUES(?,?,?,?) ON CONFLICT(user_id,day) DO UPDATE SET at=excluded.at,reason=excluded.reason",user,now.day,now.time,reason)}
+async function throttle(e,key,limit,window=60){const bucket=Math.floor(Date.now()/1000/window);const result=await one(e,'INSERT INTO attempts(key,bucket,count,updated) VALUES(?,?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN bucket=excluded.bucket THEN count+1 ELSE 1 END,bucket=excluded.bucket,updated=excluded.updated RETURNING count',key,bucket,Date.now());return result.count<=limit}
+async function audit(e,actor,action,target,detail){await run(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),actor,new Date().toISOString(),action,target,detail)}
+const sessionToken=r=>r.headers.get('cookie')?.match(/(?:^|;\s*)__Host-puntual=([a-f0-9]{64})(?:;|$)/)?.[1];
+const version=async(e,role)=>role==='admin'?await hmac(e.CODE_SECRET,'admin-session:'+e.ADMIN_TOTP_SECRET):'employee-v1';
+async function current(e,r){
+ const t=sessionToken(r);if(!t)return null;const id=await sha(t),now=Date.now();
+ const a=await one(e,'SELECT staff.*,sessions.last_seen,sessions.credential_version FROM sessions JOIN staff ON staff.id=sessions.user_id WHERE sessions.id=? AND expires>? AND active=1',id,now);
+ if(!a)return null;
+ if(!equal(a.credential_version,await version(e,a.role))||(a.role==='admin'&&now-a.last_seen>30*60000)){await run(e,'DELETE FROM sessions WHERE id=?',id);return null}
+ if(now-a.last_seen>60000)await run(e,'UPDATE sessions SET last_seen=? WHERE id=?',now,id);
+ return a
+}
+async function verifyAdminCode(e,input){
+ if(!decode32(e.ADMIN_TOTP_SECRET))return false;
+ if(typeof input!=='string'||!/^\d{6}$/.test(input))return false;
+ const step=Math.floor(Date.now()/30000),key='mfa-last:'+await hmac(e.CODE_SECRET,'totp:'+e.ADMIN_TOTP_SECRET);
+ for(const n of [step,step-1,step+1])if(equal(input,await totp(e.ADMIN_TOTP_SECRET,n))){
+  const result=await one(e,"INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(settings.value AS INTEGER)<CAST(excluded.value AS INTEGER) RETURNING value",key,String(n));
+  return !!result
+ }
+ return false
+}
+function seal(e,r){return hmac(e.CODE_SECRET,'attendance-v1:'+JSON.stringify([r.user_id,r.day,r.at,r.proof,r.status]))}
+async function verifiedRows(e,rows,events){
+ const map=new Map(rows.map(r=>[r.user_id+'|'+r.day,r]));if(events.length!==rows.length)return false;
+ const seen=new Set();
+ for(const event of events){let x;try{x=JSON.parse(event.detail)}catch{return false}
+  const k=event.target+'|'+x.day, row=map.get(k);if(!row||seen.has(k)||!equal(row.integrity,x.integrity))return false;seen.add(k);
+ }
+ return rows.every(r=>equal(r.integrity,seal(e,r)));
+}
+async function bodyJSON(r,limit){
+ if((r.headers.get('content-type')||'').toLowerCase().split(';')[0].trim()!=='application/json')return {error:fail('Tipo de contenido no autorizado',415)};
+ if(Number(r.headers.get('content-length'))>limit)return {error:fail('Solicitud demasiado grande',413)};
+ const reader=r.body?.getReader();if(!reader)return {error:fail('Solicitud inválida')};
+ const chunks=[];let size=0;
+ try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>limit){await reader.cancel();return {error:fail('Solicitud demasiado grande',413)}}chunks.push(value)}const bytes=new Uint8Array(size);let pos=0;for(const c of chunks){bytes.set(c,pos);pos+=c.length}const data=JSON.parse(new TextDecoder().decode(bytes));if(!data||typeof data!=='object'||Array.isArray(data))return {error:fail('Solicitud inválida')};return {data}}catch{return {error:fail('Solicitud inválida')}}
+}
+const person=u=>({id:u.id,name:u.name,username:u.username,role:u.role,entry:u.entry,weekdays:u.weekdays,grace:u.grace,active:u.active,start_day:u.start_day,tracking_start:u.tracking_start});
+function days(month){const [y,m]=month.split('-').map(Number),n=new Date(Date.UTC(y,m,0)).getUTCDate();return Array.from({length:n},(_,i)=>month+'-'+String(i+1).padStart(2,'0'))}
+const defaultPolicy={holiday_mode:'chol_purim',unverified_absence:0,pay_rule:'firstRC'};
+function resolvePeriod(params,today){
+ const h=params.get('period'),g=params.get('month');
+ if(h){const p=hebrewPeriod(h);return p&&p.start<=today?p:null}
+ if(g){if(!validMonth(g)||g>today.slice(0,7))return null;const ds=days(g);return {id:g,label:g,start:ds[0],end:ds.at(-1),days:ds,length:ds.length,hebrew:false}}
+ return hebrewPeriod(toHebrew(today).id)
+}
+const periodInfo=p=>({id:p.id,label:p.label,start:p.start,end:p.end,length:p.length,hebrew:p.hebrew,nextPayDate:p.nextPayDate});
+let optionsKey='',optionsCache=[];const periodOptions=today=>{const key=toHebrew(today).id;if(key!==optionsKey){optionsCache=periods(today,60).map(periodInfo);optionsKey=key}return optionsCache};
+const policyFor=()=>defaultPolicy; // Confirmed institutional rules; not editable from clients.
+async function policiesFor(e){return all(e,'SELECT * FROM calendar_policy ORDER BY effective_day DESC')}
+async function exceptionsFor(e,p,user){return user?all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=? AND (user_id IS NULL OR user_id=?)',p.end,p.start,user):all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=?',p.end,p.start)}
+function dayException(user,day,exceptions,policies,h=toHebrew(day)){
+ const policy=policyFor(policies,day);
+ if(weekday(day)===6)return {status:'Shabat',reason:'Día pagado sin registro obligatorio'};
+ const named=holiday(h,policy.holiday_mode);if(named)return {status:'Festivo',reason:named};
+ const custom=exceptions.find(x=>(x.user_id===null||x.user_id===user.id)&&day>=x.start_day&&day<=x.end_day);
+ if(custom)return {status:custom.kind,reason:custom.kind}; // administrative notes remain private.
+ if(!user.weekdays.split(',').includes(String(weekday(day))))return {status:'Descanso',reason:'Día no laborable'};
+ return null
+}
+const schedulesFor=(e,user)=>user?all(e,'SELECT * FROM schedules WHERE user_id=? ORDER BY start_day DESC',user):all(e,'SELECT * FROM schedules ORDER BY start_day DESC');
+function workSchedule(user,day,schedules){const wd=weekday(day);return schedules.find(x=>x.user_id===user.id&&x.weekday===wd&&x.start_day<=day&&(!x.end_day||x.end_day>=day))||user}
+const incidentFor=(e,p,user)=>user?all(e,'SELECT * FROM incidents WHERE period=? AND user_id=?',p.id,user):all(e,'SELECT * FROM incidents WHERE period=?',p.id);
+function annotatedRows(user,rows,failures,p,today,exceptions,policies,schedules,incidents){return report(user,rows,failures,p,today,exceptions,policies).map(r=>{const schedule=workSchedule(user,r.day,schedules),inc=incidents.find(i=>i.user_id===user.id&&i.day===r.day);return {...r,entry:schedule.entry,grace:schedule.grace,incident:inc?{status:inc.status,reason:inc.reason,review_note:inc.review_note}:null}})}
+async function closure(e,p){const c=await one(e,'SELECT * FROM period_closures WHERE period=?',p.id);const marker=await one(e,"SELECT detail FROM audit WHERE action='Cierre mensual' AND target=?",p.id);if(!c&&!marker)return null;if(!c||!marker||c.start_day!==hebrewPeriod(p.id)?.start||c.end_day!==hebrewPeriod(p.id)?.end||marker.detail!==c.integrity||!equal(c.integrity,await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([c.period,c.closed_at,c.snapshot]))))throw Error('Integridad cierre');const snapshot=JSON.parse(c.snapshot);return {closedAt:c.closed_at,data:snapshot.data,brandName:snapshot.brandName}}
+function report(user,rows,failures,p,today,exceptions,policies){
+ const map=new Map(rows.map(r=>[r.day,r])), failed=new Map(failures.map(r=>[r.day,r]));
+ return p.days.filter(day=>day<=today&&day>=user.start_day).map(day=>{
+  const r=map.get(day),f=failed.get(day),h=toHebrew(day),ex=dayException(user,day,exceptions,policies,h);
+  if(ex)return {day,hebrew:h.label,at:r?.at||'',status:ex.status,proof:ex.reason,attempt:''};
+  if(r)return {day,hebrew:h.label,at:r.at,status:r.status,proof:r.proof,attempt:''};
+  if(day<user.tracking_start)return {day,hebrew:h.label,at:'',status:'Sin historial',proof:'Fecha anterior al inicio del registro digital',attempt:''};
+  return {day,hebrew:h.label,at:'',status:f?'No verificado':day===today?'Pendiente':'Sin registro',proof:f?.reason||'',attempt:f?.at||''};
+ });
+}
+function summary(rows){const count=s=>rows.filter(r=>r.status===s).length;const punctual=count('Puntual'),late=count('Retardo'),absent=count('Sin registro'),unverified=count('No verificado'),paid=count('Shabat')+count('Festivo')+count('Vacaciones')+count('Descanso');const total=punctual+late+absent+unverified;return {punctual,late,absent,unverified,paid,unknown:count('Sin historial'),percent:total?Math.round(100*punctual/total):null}}
+function payment(user,rows,p,rates,policies,today){
+ if(!p.hebrew)return null;
+ const rate=rates.find(r=>r.user_id===user.id&&r.effective_day<=p.start);
+ const absent=rows.filter(r=>r.status==='Sin registro'&&r.incident?.status!=='Aceptada').length;
+ const units=user.start_day>p.end?0:user.start_day<=p.start?30:p.days.filter(day=>day>=user.start_day).length;
+ const result=absenceEstimate(rate?.amount_cents??null,absent,units);
+ const trackingIncomplete=rows.some(r=>r.status==='Sin historial');
+ const payDate=p.length===30?p.end:p.nextPayDate;
+ return {...result,absences:absent,divisor:30,estimated:true,payDate,pendingClose:today<=p.end,trackingIncomplete,unverifiedPolicy:'No se descuenta'};
+}
+async function reportEvents(e,p,user){
+ // UTC audit times can belong to the following civil day. Filter by signed workday.
+ const events=user?await all(e,"SELECT target,detail FROM audit WHERE action='Llegada acreditada' AND target=? AND at>=? AND at<?",user,p.start,civil(Math.floor(Date.parse(p.end+'T12:00:00Z')/86400000)+2)):await all(e,"SELECT target,detail FROM audit WHERE action='Llegada acreditada' AND at>=? AND at<?",p.start,civil(Math.floor(Date.parse(p.end+'T12:00:00Z')/86400000)+2));
+ return events.filter(x=>{try{const d=JSON.parse(x.detail).day;return d>=p.start&&d<=p.end}catch{return true}})
+}
+const defaultBrand={name:'Kolel Melajim',logo:''};
+async function branding(e){const raw=await setting(e,'branding');return raw?JSON.parse(raw):defaultBrand}
+function validLogo(value){
+ if(value==='')return true;
+ if(typeof value!=='string'||value.length>280000)return false;
+ const m=value.match(/^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/);if(!m)return false;
+ try{const b=atob(m[2]);if(b.length>200000)return false;
+  if(m[1]==='png')return b.startsWith('\x89PNG\r\n\x1a\n');
+  if(m[1]==='jpeg')return b.charCodeAt(0)===255&&b.charCodeAt(1)===216&&b.charCodeAt(2)===255;
+  return b.startsWith('RIFF')&&b.slice(8,12)==='WEBP';
+ }catch{return false}
+}
+const b64url=bytes=>btoa(String.fromCharCode(...bytes)).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
+const from64=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
+async function makeChallenge(e,u,kind,options,user=null,session=null){const id=random();await e.DB.batch([q(e,'DELETE FROM passkey_challenges WHERE expires<=?',Date.now()),q(e,'INSERT INTO passkey_challenges VALUES(?,?,?,?,?,?,?)',id,kind,user,session,options.challenge,Date.now()+120000,u.origin)]);return {id,options}}
+async function consumeChallenge(e,u,id,kind,user=null,session=null){
+ if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))return null;
+ return one(e,'DELETE FROM passkey_challenges WHERE id=? AND kind=? AND origin=? AND expires>? AND user_id IS ? AND session_id IS ? RETURNING challenge',id,kind,u.origin,Date.now(),user,session)
+}
+async function createSession(e,a){const t=random(),now=Date.now(),age=a.role==='admin'?14400:604800;
+ await e.DB.batch([q(e,'DELETE FROM sessions WHERE expires<=?',now),q(e,'INSERT INTO sessions VALUES(?,?,?,?,?)',await sha(t),a.id,now+age*1000,now,await version(e,a.role))]);
+ return json({user:person(a)},200,{'set-cookie':cookie(t,age)})
+}
+async function api(r,e){
+ const u=new URL(r.url),p=u.pathname,m=r.method;
+ if(!['GET','POST'].includes(m))return fail('Método no autorizado',405);
+ if(m!=='GET'&&r.headers.get('origin')!==u.origin)return fail('Origen no autorizado',403);
+ if(!e.CODE_SECRET||e.CODE_SECRET.length<32)return fail('Configuración del servidor pendiente',503);
+ const parsed=m==='POST'?await bodyJSON(r,p==='/api/branding'?300000:p.startsWith('/api/passkey/')?32000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
+ if(p==='/api/branding'&&m==='GET')return json(await branding(e));
+ if(p==='/api/bootstrap'&&m==='POST'){
+  if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Falta configurar doble autenticación',503);
+  if(!e.SETUP_SECRET||e.SETUP_SECRET.length<32||!equal(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
+  if(typeof b.password!=='string'||b.password.length<12||b.password.length>128)return fail('Contraseña: 12 a 128 caracteres');
+  if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
+  await run(e,"INSERT INTO staff(id,username,name,role,password) VALUES('admin','admin','Administrador','admin',?)",await password(e,b.password));return json({ok:true});
+ }
+ if(p.startsWith('/api/passkey/login-')&&m==='POST'){
+  if(!await throttle(e,'passkey-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+ip(r)),40,300))return fail('Intenta más tarde',429);
+  if(p.endsWith('options'))return json(await makeChallenge(e,u,'login',await generateAuthenticationOptions({rpID:u.hostname,userVerification:'required',timeout:90000})));
+  if(p.endsWith('verify')){
+   const ch=await consumeChallenge(e,u,b.id,'login');if(!ch)return fail('Verificación vencida',401);
+   const response=b.response;
+   if(!response||typeof response.id!=='string'||response.id.length>2048)return fail('Credencial inválida',401);
+   const key=await one(e,'SELECT * FROM passkeys WHERE id=?',response.id);
+   const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role='employee'",key.user_id):null;
+   if(!user||response.response?.userHandle!==b64url(enc.encode(user.id)))return fail('Credencial no reconocida',401);
+   let checked;try{checked=await verifyAuthenticationResponse({response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,credential:{id:key.id,publicKey:from64(key.public_key),counter:key.counter}})}catch{return fail('No se pudo validar la credencial',401)}
+   if(!checked.verified||!checked.authenticationInfo.userVerified)return fail('No se pudo validar la credencial',401);
+   const updated=await one(e,'UPDATE passkeys SET counter=? WHERE id=? AND counter=? RETURNING id',checked.authenticationInfo.newCounter,key.id,key.counter);
+   if(!updated)return fail('Credencial modificada, vuelve a intentar',409);
+   return createSession(e,user);
+  }
+ }
+ if(p==='/api/login'&&m==='POST'){
+  const name=typeof b.username==='string'?b.username.trim().toLowerCase():'',pass=b.password;
+  if(!/^[a-z0-9._-]{3,40}$/.test(name)||typeof pass!=='string'||pass.length>128)return fail('Usuario o contraseña incorrectos',401);
+  // Store only a keyed fingerprint of the connecting network for abuse throttling.
+  const ipKey=await hmac(e.CODE_SECRET,'rate-ip:'+ip(r));
+  if(!await throttle(e,'login-ip:'+ipKey,35,300)||!await throttle(e,'login-account:'+await hmac(e.CODE_SECRET,'rate-user:'+name),8,300))return fail('Intenta más tarde',429);
+  const a=await one(e,'SELECT * FROM staff WHERE username=? AND active=1',name);
+  const dummy='0'.repeat(64)+':'+'0'.repeat(64);
+  const good=await verify(e,pass,a?.password||dummy);
+  if(!a||!good)return fail('Usuario o contraseña incorrectos',401);
+  if(a.role==='admin'){
+   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Doble autenticación no configurada',503);
+   if(!await verifyAdminCode(e,b.code))return fail('Código de seguridad incorrecto, vencido o ya usado',401);
+  }
+  const t=random(),now=Date.now(),age=a.role==='admin'?14400:604800;
+  await e.DB.batch([q(e,'DELETE FROM attempts WHERE updated<?',now-86400000),q(e,'DELETE FROM sessions WHERE expires<=?',now),q(e,'INSERT INTO sessions VALUES(?,?,?,?,?)',await sha(t),a.id,now+age*1000,now,await version(e,a.role))]);
+  return json({user:person(a)},200,{'set-cookie':cookie(t,age)});
+ }
+ const a=await current(e,r);if(!a)return fail('Inicia sesión',401);
+ if(p==='/api/logout'&&m==='POST'){const t=sessionToken(r);await run(e,'DELETE FROM sessions WHERE id=?',await sha(t));return json({ok:true},200,{'set-cookie':cookie('',0)})}
+ if(p.startsWith('/api/passkey/')&&a.role==='employee'){
+  if(p.endsWith('/status')&&m==='GET')return json({registered:!!await one(e,'SELECT 1 FROM passkeys WHERE user_id=?',a.id)});
+  if(m!=='POST')return fail('Método no autorizado',405);
+  if(!await throttle(e,'passkey-user:'+a.id,10,300))return fail('Intenta más tarde',429);
+  const sid=await sha(sessionToken(r));
+  if(p.endsWith('register-options')){
+   if(typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,a.password))return fail('Contraseña incorrecta',401);
+   const existing=await all(e,'SELECT id FROM passkeys WHERE user_id=?',a.id);
+   if(existing.length>=5)return fail('Máximo de cinco credenciales',409);
+   const options=await generateRegistrationOptions({rpName:'Kolel Melajim',rpID:u.hostname,userName:a.username,userDisplayName:a.name,userID:enc.encode(a.id),attestationType:'none',authenticatorSelection:{residentKey:'required',userVerification:'required'},supportedAlgorithmIDs:[-7],excludeCredentials:existing.map(x=>({id:x.id}))});
+   return json(await makeChallenge(e,u,'register',options,a.id,sid));
+  }
+  if(p.endsWith('register-verify')){
+   const ch=await consumeChallenge(e,u,b.id,'register',a.id,sid);if(!ch)return fail('Verificación vencida',403);
+   let checked;try{checked=await verifyRegistrationResponse({response:b.response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,supportedAlgorithmIDs:[-7]})}catch{return fail('Credencial inválida',403)}
+   if(!checked.verified||!checked.registrationInfo.userVerified)return fail('Credencial inválida',403);
+   const c=checked.registrationInfo.credential;
+   try{await run(e,'INSERT INTO passkeys VALUES(?,?,?,?,?)',c.id,a.id,b64url(c.publicKey),c.counter,new Date().toISOString())}catch{return fail('Credencial ya registrada',409)}
+   await audit(e,a.id,'Activar llave de acceso',a.id,'');return json({ok:true});
+  }
+  if(p.endsWith('/remove')){
+   if(typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,a.password))return fail('Contraseña incorrecta',401);
+   await e.DB.batch([q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,"DELETE FROM passkey_challenges WHERE user_id=?",a.id),q(e,'DELETE FROM sessions WHERE user_id=? AND id<>?',a.id,sid)]);await audit(e,a.id,'Revocar llaves de acceso',a.id,'');return json({ok:true});
+  }
+ }
+ if(p==='/api/password'&&m==='POST'){
+  if(typeof b.current!=='string'||b.current.length>128||typeof b.next!=='string'||b.next.length<12||b.next.length>128||!await throttle(e,'change:'+a.id,5,300)||!await verify(e,b.current,a.password))return fail('Contraseña incorrecta o nueva contraseña inválida',400);
+  const hash=await password(e,b.next);
+  await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
+ }
+ if(p==='/api/me'&&m==='GET'){
+  const now=local(),p=resolvePeriod(u.searchParams,now.day);if(!p)return fail('Mes inválido');
+  const frozen=await closure(e,p),recs=frozen?[]:await all(e,'SELECT * FROM attendance WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end);
+  if(!frozen&&!await verifiedRows(e,recs,await reportEvents(e,p,a.id)))return fail('Integridad de registros no comprobada',409);
+  if(now.day<p.start||now.day>p.end){const todays=await all(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,now.day);if(!await verifiedRows(e,todays,await reportEvents(e,{start:now.day,end:now.day},a.id)))return fail('Integridad de registros no comprobada',409)}
+  const policies=await policiesFor(e),exceptions=await exceptionsFor(e,p,a.id);
+  const schedules=await schedulesFor(e,a.id),frozenUser=frozen?.data.find(x=>x.user.id===a.id);
+  const rows=frozen?(frozenUser?.rows||[]):annotatedRows(a,recs,await all(e,'SELECT * FROM verification_failures WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end),p,now.day,exceptions,policies,schedules,await incidentFor(e,p,a.id));
+  const todayEx=now.day<a.start_day?{status:'Aún no inicia',reason:'Inicio laboral: '+a.start_day}:dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),policies);
+  const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
+  return json({user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:toHebrew(now.day).label,period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:payment(a,rows,p,rates,policies,now.day)):null,todayEx,network:await network(e,r),configured:!!await setting(e,'network'),geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+ }
+ if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
+  if(a.role!=='employee')return fail('Solo empleados',403);
+  if(!await throttle(e,'checkin:'+a.id,12,60))return fail('Demasiados intentos',429);
+  const now=local();
+  if(now.day<a.start_day||now.day<a.tracking_start||dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),await policiesFor(e)))return fail('Día no laborable: no es necesario registrar llegada',409);
+  if(await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',a.id,now.day))return fail('Ya existe un registro de hoy',409);
+  let proof='Conexión autorizada';
+  if(!await network(e,r)){
+   const fence=await geofence(e);
+   if(!fence){await recordFailure(e,a.id,now,'Red no reconocida y perímetro sin configurar');return fail('No se reconoció la red y falta configurar la ubicación institucional.',403)}
+   if(p==='/api/checkin'){
+    const token=random();
+    // The server has received a check-in attempt even if the handset loses connectivity before returning its location.
+    await e.DB.batch([q(e,'INSERT INTO location_challenges VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash,expires=excluded.expires,day=excluded.day',a.id,await sha(token),Date.now()+90000,now.day),q(e,"INSERT INTO verification_failures VALUES(?,?,?,?) ON CONFLICT(user_id,day) DO UPDATE SET at=excluded.at,reason=excluded.reason",a.id,now.day,now.time,'Verificación de ubicación iniciada, pendiente de completar')]);
+
+    return json({location_required:true,token});
+   }
+   if(typeof b.token!=='string'||!/^([a-f0-9]{64})$/.test(b.token))return fail('Verificación vencida; vuelve a intentarlo',403);
+   const used=await one(e,'DELETE FROM location_challenges WHERE user_id=? AND token_hash=? AND expires>? AND day=? RETURNING user_id',a.id,await sha(b.token),Date.now(),now.day);
+   if(!used)return fail('Verificación vencida; vuelve a intentarlo',403);
+   let reason='';
+   if(b.unavailable===true)reason='Ubicación no disponible o permiso denegado';
+   else if(!validPoint(b.lat,b.lon)||!validAccuracy(b.accuracy))reason='Ubicación inválida';
+   else {const meters=distance(b.lat,b.lon,fence.lat,fence.lon);
+    if(meters-b.accuracy>fence.radius)reason='Fuera del perímetro';
+    else if(b.accuracy>50||meters+b.accuracy>fence.radius)reason='Ubicación imprecisa';
+   }
+   if(reason){await recordFailure(e,a.id,now,reason);return fail(reason+'. No se registró asistencia. Puedes volver a intentarlo.',403)}
+   proof='Ubicación puntual';
+  }
+  const status=classify(workSchedule(a,now.day,await schedulesFor(e,a.id)),now.time);
+  const row={user_id:a.id,day:now.day,at:now.time,proof,status};const integrity=await seal(e,row);
+  try{await e.DB.batch([q(e,'INSERT INTO attendance VALUES(?,?,?,?,?,?)',a.id,now.day,now.time,proof,status,integrity),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Llegada acreditada',a.id,JSON.stringify({day:now.day,integrity}))])}
+  catch(err){if(await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',a.id,now.day))return fail('Ya existe un registro de hoy',409);if(await one(e,'SELECT 1 FROM period_closures WHERE ? BETWEEN start_day AND end_day',now.day))return fail('Periodo cerrado',409);throw err}
+  return json({day:now.day,at:now.time,status,proof});
+ }
+ if(p==='/api/incidents'&&m==='POST'&&a.role==='employee'){
+  const day=b.day,reason=typeof b.reason==='string'?b.reason.trim():'',today=local().day;
+  if(!validCivil(day)||day>today||day<a.start_day||day<a.tracking_start||reason.length<8||reason.length>400)return fail('Fecha o explicación inválida');
+  const period=hebrewPeriod(toHebrew(day).id);
+  if(await closure(e,period))return fail('Periodo cerrado',409);
+  if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
+  const record=await one(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,day);if(record?.status==='Puntual')return fail('Llegada puntual ya acreditada',409);
+  if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe una incidencia para ese día',409);
+  try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Incidencia presentada',a.id,day)])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
+  return json({ok:true});
+ }
+ if(a.role!=='admin')return fail('Sin permiso',403);
+ if(p==='/api/branding'&&m==='POST'){
+  const name=typeof b.name==='string'?b.name.trim():'';
+  if(!name||name.length>80)return fail('Escribe un nombre de institución de hasta 80 caracteres');
+  const previous=await branding(e),logo=b.logo===undefined?previous.logo:b.logo;
+  if(!validLogo(logo))return fail('Selecciona una imagen PNG, JPEG o WebP de hasta 200 KB');
+  await run(e,"INSERT INTO settings VALUES('branding',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify({name,logo}));await audit(e,a.id,'Actualizar identidad','institución',name);
+  return json({name,logo});
+ }
+ if(p==='/api/network'&&m==='POST'){
+  if(!ip(r))return fail('No se pudo identificar la conexión');
+  await run(e,"INSERT INTO settings VALUES('network',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",await hmac(e.CODE_SECRET,'network:'+ip(r)));await audit(e,a.id,'Autorizar red','red','Conexión actual');return json({ok:true});
+ }
+ if(p==='/api/geofence'&&m==='POST'){
+  if(!validPoint(b.lat,b.lon)||!validAccuracy(b.accuracy)||b.accuracy>30||!Number.isInteger(b.radius)||b.radius<25||b.radius>200||b.radius<b.accuracy+10)return fail('Ubicación institucional imprecisa o radio inválido. Acércate a la entrada y vuelve a intentar.');
+  await run(e,"INSERT INTO settings VALUES('geofence',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify({lat:b.lat,lon:b.lon,radius:b.radius}));
+  await audit(e,a.id,'Configurar perímetro','institución','Referencia institucional actualizada');
+  return json({ok:true,radius:b.radius});
+ }
+ if(p==='/api/geofence'&&m==='GET'){const fence=await geofence(e);return json({configured:!!fence,radius:fence?.radius??80})}
+ if(p==='/api/staff'&&m==='GET')return json({staff:(await all(e,"SELECT * FROM staff WHERE role='employee' ORDER BY name")).map(person)});
+ if(p==='/api/staff'&&m==='POST'){
+  const name=String(b.name||'').trim(),username=String(b.username||'').trim().toLowerCase(),entry=b.entry,grace=Number(b.grace),rawWeekdays=b.weekdays??'0,1,2,3,4,5';
+  const weekdays=typeof rawWeekdays==='string'&&/^([0-6])(,[0-6])*$/.test(rawWeekdays)?[...new Set(rawWeekdays.split(',').filter(d=>d!=='6'))].sort().join(','):'';
+  const today=local().day,start=b.start_day??today,tracking=start>today?start:today;
+  if(!name||name.length>100||!/^[a-z0-9._-]{3,40}$/.test(username)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120||!weekdays||!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000||typeof b.password!=='string'||b.password.length<12||b.password.length>128)return fail('Revisa los datos: contraseña de 12 caracteres como mínimo y fecha de inicio válida.');
+  if(await one(e,'SELECT 1 FROM staff WHERE username=?',username))return fail('Usuario existente',409);
+  const id=random();await e.DB.batch([q(e,"INSERT INTO staff(id,username,name,role,password,entry,weekdays,grace,start_day,tracking_start) VALUES(?,?,?,'employee',?,?,?,?,?,?)",id,username,name,await password(e,b.password),entry,weekdays,grace,start,tracking),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Alta',id,JSON.stringify({name,start,tracking}))]);return json({ok:true});
+ }
+ if(p==='/api/schedules'&&m==='GET')return json({schedules:await all(e,'SELECT schedules.*,staff.name FROM schedules JOIN staff ON staff.id=schedules.user_id ORDER BY start_day DESC,weekday')});
+ if(p==='/api/schedules'&&m==='POST'){
+  const target=await one(e,"SELECT * FROM staff WHERE id=? AND role='employee'",String(b.id||'')),wd=Number(b.weekday),start=b.start_day,end=b.end_day||null,grace=Number(b.grace),entry=b.entry;
+  if(!target||!Number.isInteger(wd)||wd<0||wd>5||!target.weekdays.split(',').includes(String(wd))||!validCivil(start)||start<=local().day||(end&&(!validCivil(end)||end<start))||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120)return fail('Horario inválido: solo fechas desde mañana, domingo a viernes laborables');
+  const id=random();await e.DB.batch([q(e,'INSERT INTO schedules VALUES(?,?,?,?,?,?,?) ON CONFLICT(user_id,weekday,start_day) DO UPDATE SET end_day=excluded.end_day,entry=excluded.entry,grace=excluded.grace',id,target.id,wd,start,end,entry,grace),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Configurar horario',target.id,JSON.stringify({wd,start,end,entry,grace}))]);return json({ok:true});
+ }
+ if(p==='/api/incidents/review'&&m==='POST'){
+  const day=b.day,uid=b.id,decision=b.status,note=typeof b.note==='string'?b.note.trim():'';
+  if(!validCivil(day)||!['Aceptada','Rechazada'].includes(decision)||note.length>300)return fail('Decisión inválida');
+  const x=await one(e,'SELECT * FROM incidents WHERE user_id=? AND day=?',uid,day);if(!x||x.status!=='Pendiente'||await closure(e,{id:x.period}))return fail('Incidencia ya resuelta o periodo cerrado',409);
+  const result=await one(e,"UPDATE incidents SET status=?,review_at=?,review_note=? WHERE user_id=? AND day=? AND status='Pendiente' RETURNING user_id",decision,new Date().toISOString(),note,uid,day);
+  if(!result)return fail('Incidencia ya resuelta',409);await audit(e,a.id,'Resolver incidencia',uid,JSON.stringify({day,decision}));return json({ok:true});
+ }
+ if(p==='/api/pay-rate'&&m==='POST'){
+  const target=await one(e,"SELECT id,start_day FROM staff WHERE id=? AND role='employee'",String(b.id||''));
+  const now=local().day,current=hebrewPeriod(toHebrew(now).id);
+  const effective=hebrewPeriod(String(b.period||''));
+  if(!target||!effective||effective.start<current.start||!Number.isSafeInteger(b.amount_cents)||b.amount_cents<0||b.amount_cents>100000000)return fail('Monto o periodo inválido; los periodos anteriores no se modifican');
+  await e.DB.batch([q(e,"INSERT INTO pay_rates VALUES(?,?,?) ON CONFLICT(user_id,effective_day) DO UPDATE SET amount_cents=excluded.amount_cents",target.id,effective.start,b.amount_cents),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Configurar monto',target.id,JSON.stringify({effective:effective.start,cents:b.amount_cents}))]);return json({ok:true});
+ }
+ if(p==='/api/pay-rate'&&m==='GET'){
+  const rates=await all(e,'SELECT * FROM pay_rates ORDER BY effective_day DESC');
+  const now=local().day,cur=hebrewPeriod(toHebrew(now).id);
+  return json({rates,period:periodInfo(cur),next:periodInfo(hebrewPeriod(toHebrew(cur.nextPayDate).id))});
+ }
+ if(p==='/api/paid-days'&&m==='GET')return json({days:await all(e,'SELECT paid_days.*,staff.name AS employee FROM paid_days LEFT JOIN staff ON staff.id=paid_days.user_id ORDER BY start_day DESC LIMIT 200')});
+ if(p==='/api/paid-days'&&m==='POST'){
+  const now=local().day,current=hebrewPeriod(toHebrew(now).id),start=b.start_day,end=b.end_day,kind=b.kind,note=String(b.note||'').trim(),target=b.id||null;
+  if(!validCivil(start)||!validCivil(end)||start>end||start<current.start||Date.parse(end)-Date.parse(start)>366*86400000||!['Vacaciones','Festivo'].includes(kind)||note.length>150)return fail('Fechas o tipo inválidos. No se modifican periodos anteriores.');
+  if(target&&!await one(e,"SELECT id FROM staff WHERE id=? AND role='employee'",target))return fail('Empleado inválido');
+  const id=random();await e.DB.batch([q(e,'INSERT INTO paid_days VALUES(?,?,?,?,?,?)',id,target,start,end,kind,note),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Día pagado',target||'institución',JSON.stringify({id,start,end,kind}))]);return json({ok:true});
+ }
+ if(p==='/api/calendar-policy'&&m==='GET'){
+  const today=local().day,current=hebrewPeriod(toHebrew(today).id),policies=await policiesFor(e);
+  return json({policy:policyFor(policies,current.start),period:periodInfo(current),next:periodInfo(hebrewPeriod(toHebrew(current.nextPayDate).id))});
+ }
+ if(p==='/api/calendar-policy'&&m==='POST')return fail('Las reglas de pago y festividades están confirmadas para Kolel Melajim. Usa el calendario para días pagados adicionales.',403);
+ if(p==='/api/paid-days/remove'&&m==='POST'){
+  const current=hebrewPeriod(toHebrew(local().day).id);
+  const target=await one(e,'SELECT * FROM paid_days WHERE id=?',String(b.id||''));
+  if(!target||target.start_day<current.start)return fail('No se modifican periodos anteriores',409);
+  await e.DB.batch([q(e,'DELETE FROM paid_days WHERE id=?',target.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Retirar día pagado',target.user_id||'institución',JSON.stringify({id:target.id,start:target.start_day,end:target.end_day,kind:target.kind}))]);return json({ok:true});
+ }
+ if(((p==='/api/report'||p==='/api/export')&&m==='GET')||(p==='/api/close'&&m==='POST')){
+  const now=local(),period=resolvePeriod(p==='/api/close'?new URLSearchParams({period:String(b.period||'')}):u.searchParams,now.day);if(!period)return fail('Mes inválido');
+  const frozen=await closure(e,period);let data=frozen?.data,incidents=[],recs=[],failures=[];
+  if(!frozen){
+   const staff=await all(e,"SELECT * FROM staff WHERE role='employee' ORDER BY name");
+   recs=await all(e,'SELECT * FROM attendance WHERE day BETWEEN ? AND ?',period.start,period.end);failures=await all(e,'SELECT * FROM verification_failures WHERE day BETWEEN ? AND ?',period.start,period.end);
+   if(!await verifiedRows(e,recs,await reportEvents(e,period)))return fail('Integridad de registros no comprobada',409);
+   const policies=await policiesFor(e),exceptions=await exceptionsFor(e,period),rates=await all(e,'SELECT * FROM pay_rates ORDER BY effective_day DESC'),schedules=await schedulesFor(e);incidents=await incidentFor(e,period);
+   staff.sort((a,b)=>a.name.localeCompare(b.name,'es',{sensitivity:'base'})||a.username.localeCompare(b.username));
+   data=staff.map(s=>{const rows=annotatedRows(s,recs.filter(r=>r.user_id===s.id),failures.filter(r=>r.user_id===s.id),period,now.day,exceptions,policies,schedules,incidents);return {user:person(s),rows,summary:summary(rows),payment:payment(s,rows,period,rates,policies,now.day)}});
+  }
+  if(p==='/api/close'){
+   if(!period.hebrew||period.end>=now.day||frozen)return fail('El periodo debe haber terminado y no estar cerrado',409);
+   if(incidents.some(i=>i.status==='Pendiente'))return fail('Hay incidencias pendientes de revisar',409);
+   if(data.some(x=>x.user.start_day<=period.end&&x.payment.baseCents===null))return fail('Faltan montos mensuales',409);
+   const snapshot=JSON.stringify({brandName:(await branding(e)).name,data:data.map(x=>({...x,payment:{...x.payment,closed:true}}))}),at=new Date().toISOString(),integrity=await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([period.id,at,snapshot]));
+   await e.DB.batch([q(e,"INSERT INTO period_closures SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM incidents WHERE period=? AND status='Pendiente') AND (SELECT COUNT(*) FROM incidents WHERE period=?)=? AND (SELECT COUNT(*) FROM attendance WHERE day BETWEEN ? AND ?)=? AND (SELECT COUNT(*) FROM verification_failures WHERE day BETWEEN ? AND ?)=? ON CONFLICT(period) DO NOTHING",period.id,at,snapshot,integrity,period.start,period.end,period.id,period.id,incidents.length,period.start,period.end,recs.length,period.start,period.end,failures.length),q(e,"INSERT INTO audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM period_closures WHERE period=? AND integrity=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action='Cierre mensual' AND target=?)",random(),a.id,at,'Cierre mensual',period.id,integrity,period.id,integrity,period.id)]);
+   const result=await closure(e,period);if(!result||result.closedAt!==at)return fail('El periodo cambió; vuelve a consultar',409);
+   return json({ok:true,closedAt:at});
+  }
+  if(p==='/api/report')return json({month:period.id,period:periodInfo(period),today:now.day,closedAt:frozen?.closedAt??null,data});
+  const brandName=frozen?.brandName||(await branding(e)).name,header=[['Institución',brandName],['Periodo',period.label],['Fechas civiles',period.start+' a '+period.end]];
+  const sheets=[{name:'Resumen',rows:[...header,['Empleado','Puntual','Retardo','Sin registro','No verificado','Puntualidad (%)','Días no laborables pagados','Sin historial'],...data.map(d=>[d.user.name,d.summary.punctual,d.summary.late,d.summary.absent,d.summary.unverified,d.summary.percent??'',d.summary.paid,d.summary.unknown])]},{name:'Detalle',rows:[...header,['Empleado','Fecha','Horario','Llegada verificada','Estado','Verificación','Hora intento no verificado','Fecha hebrea','Incidencia'],...data.flatMap(d=>d.rows.map(r=>[d.user.name,r.day,r.entry||d.user.entry,r.at,r.status,r.proof,r.attempt,r.hebrew,r.incident?.status||'']))]}];
+  if(period.hebrew){const money=c=>c===null?'':c/100;sheets.push({name:'Pagos estimados',rows:[...header,['Empleado','Monto mensual MXN','Días base (divisor 30)','Base proporcional MXN','Valor falta (aprox.)','Faltas computadas','Ajuste estimado MXN','Total estimado MXN','Fecha de pago prevista','Observación'],...data.map(d=>[d.user.name,money(d.payment.baseCents),d.payment.coveredDays,money(d.payment.proportionalCents),money(d.payment.dailyCents),d.payment.absences,money(d.payment.discountCents),money(d.payment.netCents),d.payment.payDate,d.payment.baseCents===null?'Sin monto asignado':(d.payment.trackingIncomplete?'Historial incompleto; ':'')+(d.payment.pendingClose?'Periodo no cerrado; ':'')+(frozen?'Periodo cerrado; ':'')+'Estimación, no pago ejecutado'])]})}
+  return new Response(xlsx(sheets),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="asistencia-'+period.id+'.xlsx"','cache-control':'no-store',...SECURITY}});
+ }
+ return fail('No encontrado',404);
+}
+export default {async fetch(r,e){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
