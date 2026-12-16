@@ -28,6 +28,8 @@ const min=t=>Number(t.slice(0,2))*60+Number(t.slice(3,5));
 const classify=(user,time)=>min(time)<=min(user.entry)+user.grace?'Puntual':'Retardo';
 const setting=async(e,k)=>(await one(e,'SELECT value FROM settings WHERE key=?',k))?.value;
 const ip=r=>r.headers.get('CF-Connecting-IP')||'';
+const normalizeActivation=value=>typeof value==='string'?value.normalize('NFC').trim():'';
+const activationMatches=(provided,expected)=>typeof expected==='string'&&expected.length>=32&&equal(normalizeActivation(provided),normalizeActivation(expected));
 async function authorizedNetworks(e){const rows=await all(e,"SELECT key,value FROM settings WHERE key LIKE 'network:%'");const legacy=await setting(e,'network');return [...(legacy?[{id:'legacy',name:'Conexión original',hash:legacy}]:[]),...rows.map(x=>({id:x.key.slice(8),...JSON.parse(x.value)}))]}
 async function network(e,r){const v=ip(r);if(!v)return false;const hash=await hmac(e.CODE_SECRET,'network:'+v);return (await authorizedNetworks(e)).some(x=>equal(hash,x.hash))}
 
@@ -163,14 +165,14 @@ async function api(r,e){
  if(p==='/api/setup-info'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   if(!await throttle(e,'setup-ip:'+ip(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
-  if(!e.SETUP_SECRET||e.SETUP_SECRET.length<32||!equal(String(b.secret||''),e.SETUP_SECRET))return fail('Frase de activación incorrecta',403);
+  if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('Frase de activación incorrecta',403);
   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Autenticador pendiente de configurar',503);
   return json({key:e.ADMIN_TOTP_SECRET,account:'Kolel Melajim:admin'});
  }
  if(p==='/api/activate'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   if(!await throttle(e,'activate-ip:'+ip(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
-  if(!e.SETUP_SECRET||!equal(String(b.secret||''),e.SETUP_SECRET))return fail('No autorizado',403);
+  if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
   const now=Math.floor(Date.now()/30000),code=String(b.code||'');
   if(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code))))return fail('Código del autenticador incorrecto',403);
   if(typeof b.password!=='string'||b.password.length<12||b.password.length>128)return fail('Contraseña: 12 a 128 caracteres');

@@ -37,3 +37,5 @@ jobs:
         run: node provision-pilot.mjs
 
 # Activación: admitir ruta canónica sin extensión.
+
+# Comparación de activación tolerante a espacios exteriores.
