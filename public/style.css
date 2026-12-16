@@ -277,3 +277,8 @@ button.amount-copy:hover{background:#d3e7da}
 .payment-breakdown dt{color:#687d73}
 .payment-breakdown dd{margin:0;text-align:right;color:#254b40}
 @media(max-width:360px){.payment-main{grid-template-columns:1fr}.payment-main strong{font-size:18px}}
+.password-control{display:flex;align-items:center;position:relative;width:100%}
+.password-control input{padding-right:46px}
+button.password-eye{position:absolute;right:3px;width:38px;height:38px;min-height:38px;padding:9px;background:transparent;color:#42685a;border:0}
+.password-eye svg{display:block;width:20px;height:20px}
+button.password-eye:hover{background:#edf4ef}

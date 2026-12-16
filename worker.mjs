@@ -1,3 +1,4 @@
+import {pdfReport} from './pdf-report.mjs';
 import {createHmac} from 'node:crypto';
 import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
 import {xlsx} from './xlsx.mjs';
@@ -352,6 +353,23 @@ async function api(r,e){
  }
  if(p==='/api/geofence'&&m==='GET'){const fence=await geofence(e);return json({configured:!!fence,radius:fence?.radius??80})}
  if(p==='/api/staff'&&m==='GET')return json({staff:(await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-end:'||staff.id) AS end_day FROM staff WHERE role='employee' ORDER BY name")).filter(x=>x.active).map(person)});
+ if(p==='/api/staff/edit'&&m==='POST'){
+  const id=String(b.id||''),target=await one(e,"SELECT * FROM staff WHERE id=? AND role='employee' AND active=1",id);
+  if(!target)return fail('Empleado no disponible',404);
+  const name=String(b.name||'').trim(),username=String(b.username||'').trim().replace(/ +/g,' ').toLowerCase(),start=b.start_day||target.start_day;
+  if(!name||name.length>100||!/^[a-z0-9._ -]{3,40}$/.test(username)||!validCivil(start)||Date.parse(start)-Date.parse(local().day)>366*86400000)return fail('Revisa nombre, usuario y fecha de inicio');
+  if(b.password!==undefined&&b.password!==''&&(typeof b.password!=='string'||b.password.length<8||b.password.length>128))return fail('La contraseña nueva requiere de 8 a 128 caracteres');
+  if(await one(e,'SELECT id FROM staff WHERE username=? AND id<>?',username,id))return fail('Ese usuario ya existe',409);
+  const changedStart=start!==target.start_day;
+  if(changedStart&&(await one(e,'SELECT (SELECT COUNT(*) FROM attendance WHERE user_id=?)+(SELECT COUNT(*) FROM verification_failures WHERE user_id=?)+(SELECT COUNT(*) FROM incidents WHERE user_id=?) n',id,id,id)).n)return fail('Este empleado ya tiene registros; no se puede cambiar su inicio laboral',409);
+  const changePassword=!!b.password,hash=changePassword?await password(e,b.password):target.password;
+  const tracking=changedStart?(start>local().day?start:local().day):target.tracking_start;
+  const statements=[q(e,'UPDATE staff SET name=?,username=?,start_day=?,tracking_start=?,password=? WHERE id=?',name,username,start,tracking,hash,id)];
+  if(changePassword||username!==target.username)statements.push(q(e,'DELETE FROM sessions WHERE user_id=?',id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',id));
+  if(changePassword)statements.push(q(e,'DELETE FROM passkeys WHERE user_id=?',id));
+  statements.push(q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Editar empleado',id,JSON.stringify({name,username,start,passwordChanged:changePassword})));
+  await e.DB.batch(statements);return json({ok:true});
+ }
  if(p==='/api/staff/archive'&&m==='POST'){
   const id=String(b.id||''),target=await one(e,"SELECT id,name FROM staff WHERE id=? AND role='employee' AND active=1",id);
   if(!target)return fail('Empleado no disponible',404);
@@ -423,7 +441,7 @@ async function api(r,e){
   if(!target||target.start_day<current.start)return fail('No se modifican periodos anteriores',409);
   await e.DB.batch([q(e,'DELETE FROM paid_days WHERE id=?',target.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Retirar día pagado',target.user_id||'institución',JSON.stringify({id:target.id,start:target.start_day,end:target.end_day,kind:target.kind}))]);return json({ok:true});
  }
- if(((p==='/api/report'||p==='/api/export')&&m==='GET')||(p==='/api/close'&&m==='POST')){
+ if(((p==='/api/report'||p==='/api/export'||p==='/api/report-pdf')&&m==='GET')||(p==='/api/close'&&m==='POST')){
   const now=local(),period=resolvePeriod(p==='/api/close'?new URLSearchParams({period:String(b.period||'')}):u.searchParams,now.day);if(!period)return fail('Mes inválido');
   const frozen=await closure(e,period);let data=frozen?.data,incidents=[],recs=[],failures=[];
   if(!frozen){
@@ -443,6 +461,10 @@ async function api(r,e){
    await e.DB.batch([q(e,"INSERT INTO period_closures SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM incidents WHERE period=? AND status='Pendiente') AND (SELECT COUNT(*) FROM incidents WHERE period=?)=? AND (SELECT COUNT(*) FROM attendance WHERE day BETWEEN ? AND ?)=? AND (SELECT COUNT(*) FROM verification_failures WHERE day BETWEEN ? AND ?)=? ON CONFLICT(period) DO NOTHING",period.id,at,snapshot,integrity,period.start,period.end,period.id,period.id,incidents.length,period.start,period.end,recs.length,period.start,period.end,failures.length),q(e,"INSERT INTO audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM period_closures WHERE period=? AND integrity=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action='Cierre mensual' AND target=?)",random(),a.id,at,'Cierre mensual',period.id,integrity,period.id,integrity,period.id)]);
    const result=await closure(e,period);if(!result||result.closedAt!==at)return fail('El periodo cambió; vuelve a consultar',409);
    return json({ok:true,closedAt:at});
+  }
+  if(p==='/api/report-pdf'){
+   const brand=frozen?.brandName||(await branding(e)).name;
+   return new Response(pdfReport(data,period,brand,frozen?.closedAt),{headers:{...SECURITY,'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="Kolel-Melajim-'+period.id+'.pdf"','Cache-Control':'no-store'}});
   }
   if(p==='/api/report')return json({month:period.id,period:periodInfo(period),today:now.day,closedAt:frozen?.closedAt??null,data});
   const brandName=frozen?.brandName||(await branding(e)).name,header=[['Institución',brandName],['Periodo',period.label],['Fechas civiles',period.start+' a '+period.end]];
