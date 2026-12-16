@@ -180,6 +180,29 @@ expect(await call('login',{data:{username:'usuario con espacios',password:'nueva
 expect(await call('staff/archive',{cookie:admin,data:{id:editStaff.id}}),200);
 assert.ok(!expect(await call('staff',{cookie:admin}),200).staff.some(x=>x.id===editStaff.id));
 expect(await call('login',{data:{username:'usuario con espacios',password:'nuevaClave123'}}),401);
+
+// Institutional notices: authorization, exact recipients, paid-date transaction, and untrusted endpoints.
+const noticesEmployee=await newEmployee('noticesemployee');
+const noticesUser=expect(await call('me',{cookie:noticesEmployee}),200).user;
+expect(await call('notifications'),401);
+expect(await call('notifications',{cookie:noticesEmployee,data:{title:'No autorizado',body:'Prueba'}}),403);
+expect(await call('notifications',{cookie:admin,data:{title:'',body:'Texto'}}),400);
+expect(await call('notifications',{cookie:admin,data:{title:'Aviso general',body:'Mañana habrá sesión especial.'}}),200);
+const inbox=expect(await call('notifications',{cookie:noticesEmployee}),200);assert.equal(inbox.notices[0].body,'Mañana habrá sesión especial.');
+assert.equal(inbox.notices[0].read_at,null);expect(await call('notifications/read',{cookie:noticesEmployee,data:{id:inbox.notices[0].id}}),200);
+assert.ok(expect(await call('notifications',{cookie:noticesEmployee}),200).notices[0].read_at);
+const todayForNotice=expect(await call('me',{cookie:noticesEmployee}),200).today;
+expect(await call('paid-days',{cookie:admin,data:{id:noticesUser.id,start_day:todayForNotice,end_day:todayForNotice,kind:'Vacaciones',note:'Aviso de prueba'}}),200);
+const targeted=expect(await call('notifications',{cookie:noticesEmployee}),200).notices.find(n=>n.title==='Vacaciones establecidas');assert.ok(targeted);assert.ok(!targeted.body.includes('Aviso de prueba'));assert.ok(targeted.body.includes(todayForNotice.split('-').reverse().join('/')));
+assert.ok(!expect(await call('notifications',{cookie:pdfEmployee}),200).notices.some(n=>n.id===targeted.id));
+expect(await call('push/subscribe',{cookie:noticesEmployee,data:{subscription:{endpoint:'https://127.0.0.1/private',keys:{p256dh:'x'.repeat(87),auth:'x'.repeat(22)}}}}),400);
+const lateCookie=await newEmployee('lateprompt');const lateUser=expect(await call('me',{cookie:lateCookie}),200).user;
+db.prepare("UPDATE staff SET entry='00:00' WHERE id=?").run(lateUser.id);
+const lateResult=expect(await call('checkin',{cookie:lateCookie,data:{}}),200);assert.equal(lateResult.status,'Retardo');
+assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,true);
+expect(await call('incidents',{cookie:lateCookie,data:{day:lateResult.day,reason:'El transporte tuvo una demora.'}}),200);
+assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,false);
+assert.equal(db.prepare('SELECT at FROM attendance WHERE user_id=? AND day=?').get(lateUser.id,lateResult.day).at,lateResult.at);
 const newSecret=base32(crypto.getRandomValues(new Uint8Array(20)));env.ADMIN_TOTP_SECRET=newSecret;
 expect(await call('report',{cookie:admin}),401);
 console.log(checks+' verificaciones HTTP aprobadas + aserciones de seguridad, integridad, mes y privacidad');

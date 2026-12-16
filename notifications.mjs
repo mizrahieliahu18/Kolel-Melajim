@@ -1,0 +1,14 @@
+import webpush from 'web-push';
+const ready=new WeakMap();
+export async function ensureNotifications(e){if(!ready.has(e.DB)){const promise=e.DB.batch([
+ e.DB.prepare('CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL)'),
+ e.DB.prepare('CREATE TABLE IF NOT EXISTS notice_recipients(notice_id TEXT NOT NULL REFERENCES notices(id), user_id TEXT NOT NULL REFERENCES staff(id), read_at TEXT, PRIMARY KEY(notice_id,user_id))'),
+ e.DB.prepare('CREATE TABLE IF NOT EXISTS push_subscriptions(endpoint TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES staff(id), subscription TEXT NOT NULL, created_at TEXT NOT NULL)')]);ready.set(e.DB,promise);promise.catch(()=>ready.delete(e.DB))}await ready.get(e.DB)}
+export function validSubscription(s){try{const u=new URL(s.endpoint);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&(u.hostname==='fcm.googleapis.com'||u.hostname==='updates.push.services.mozilla.com'||u.hostname.endsWith('.push.apple.com')||u.hostname==='web.push.apple.com')&&s.endpoint.length<2048&&/^[A-Za-z0-9_-]{87}$/.test(s.keys?.p256dh)&&/^[A-Za-z0-9_-]{22}$/.test(s.keys?.auth)}catch{return false}}
+export async function noticeStatements(e,actor,title,body,target=null){await ensureNotifications(e);const id=crypto.randomUUID(),at=new Date().toISOString();return {id,statements:[e.DB.prepare('INSERT INTO notices VALUES(?,?,?,?,?)').bind(id,title,body,at,actor),e.DB.prepare("INSERT INTO notice_recipients(notice_id,user_id) SELECT ?,id FROM staff WHERE role='employee' AND active=1 AND (? IS NULL OR id=?)").bind(id,target,target)]}}
+export async function deliverNotice(e,id){
+ if(!e.VAPID_PUBLIC_KEY||!e.VAPID_PRIVATE_KEY)return;
+ const n=await e.DB.prepare('SELECT * FROM notices WHERE id=?').bind(id).first();
+ const {results}=await e.DB.prepare('SELECT p.* FROM push_subscriptions p JOIN notice_recipients r ON r.user_id=p.user_id JOIN staff s ON s.id=p.user_id WHERE r.notice_id=? AND s.active=1').bind(id).all();
+ for(const s of results){try{const subscription=JSON.parse(s.subscription);if(!validSubscription(subscription))continue;const request=webpush.generateRequestDetails(subscription,JSON.stringify({id,title:n.title,body:n.body,user:s.user_id}),{TTL:86400,vapidDetails:{subject:'https://puntual-institucion.kolelmelajim.workers.dev',publicKey:e.VAPID_PUBLIC_KEY,privateKey:e.VAPID_PRIVATE_KEY}});const response=await fetch(request.endpoint,{method:'POST',headers:request.headers,body:request.body,redirect:'error',signal:AbortSignal.timeout(10000)});if(response.status===404||response.status===410)await e.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint=?').bind(s.endpoint).run();else if(!response.ok)console.error('Entrega push no aceptada:',response.status)}catch{console.error('Entrega push pendiente; aviso conservado en la app')}}
+}

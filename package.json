@@ -4,14 +4,15 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@simplewebauthn/server": "14.2.1"
+    "@simplewebauthn/server": "14.2.1",
+    "web-push": "3.6.7"
   },
   "devDependencies": {
     "@levischuck/tiny-cbor": "0.2.13",
     "wrangler": "4.173.1"
   },
   "scripts": {
-    "test": "node test.mjs && node calendar-test.mjs && node audit-security.mjs",
+    "test": "node test.mjs && node calendar-test.mjs && node audit-security.mjs && node notification-test.mjs",
     "audit:annual": "node annual-test.mjs",
     "test:browser": "node browser-test.cjs"
   }

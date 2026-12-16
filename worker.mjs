@@ -1,3 +1,4 @@
+import {ensureNotifications,validSubscription,noticeStatements,deliverNotice} from './notifications.mjs';
 import {pdfReport} from './pdf-report.mjs';
 import {createHmac} from 'node:crypto';
 import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
@@ -156,7 +157,7 @@ async function createSession(e,a){const t=random(),now=Date.now(),age=a.role==='
  await e.DB.batch([q(e,'DELETE FROM sessions WHERE expires<=?',now),q(e,'INSERT INTO sessions VALUES(?,?,?,?,?)',await sha(t),a.id,now+age*1000,now,await version(e,a.role))]);
  return json({user:person(a)},200,{'set-cookie':cookie(t,age)})
 }
-async function api(r,e){
+async function api(r,e,ctx){
  const u=new URL(r.url),p=u.pathname,m=r.method;
  if(!['GET','POST'].includes(m))return fail('Método no autorizado',405);
  if(m!=='GET'&&r.headers.get('origin')!==u.origin)return fail('Origen no autorizado',403);
@@ -259,6 +260,31 @@ async function api(r,e){
   const hash=await password(e,b.next);
   await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
+
+ if(p==='/api/notifications'&&m==='GET'){
+  await ensureNotifications(e);const notices=a.role==='admin'?await all(e,'SELECT n.*, (SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n ORDER BY created_at DESC LIMIT 50'):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id);
+  return json({notices,publicKey:e.VAPID_PUBLIC_KEY||''});
+ }
+ if(p==='/api/notifications/read'&&m==='POST'){await ensureNotifications(e);await run(e,'UPDATE notice_recipients SET read_at=? WHERE user_id=? AND notice_id=?',new Date().toISOString(),a.id,String(b.id||''));return json({ok:true})}
+ if(p==='/api/notifications'&&m==='POST'){
+  if(a.role!=='admin')return fail('Sin permiso',403);
+  if(!await throttle(e,'notice:'+a.id,10,3600))return fail('Espera antes de enviar más avisos.',429);
+  const title=String(b.title||'').trim(),body=String(b.body||'').trim();
+  if(!title||title.length>80)return fail('Escribe un título de hasta 80 caracteres.',400,'title');
+  if(!body||body.length>1000)return fail('Escribe un aviso de hasta 1000 caracteres.',400,'body');
+  const n=await noticeStatements(e,a.id,title,body);await e.DB.batch([...n.statements,q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Aviso a abrejim',n.id,title)]);
+  if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
+ }
+ if(p==='/api/push/subscribe'&&m==='POST'){
+  if(a.role!=='employee')return fail('Solo empleados',403);
+  if(!validSubscription(b.subscription))return fail('Este dispositivo no generó una suscripción válida.');
+  if(!e.VAPID_PUBLIC_KEY)return fail('Las notificaciones aún no están disponibles.',503);
+  await ensureNotifications(e);
+  const count=await one(e,'SELECT COUNT(*) n FROM push_subscriptions WHERE user_id=?',a.id);
+  if(count.n>=5&&!await one(e,'SELECT 1 FROM push_subscriptions WHERE endpoint=? AND user_id=?',b.subscription.endpoint,a.id))return fail('Ya tienes cinco dispositivos activados.');
+  await run(e,'INSERT INTO push_subscriptions VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,subscription=excluded.subscription,created_at=excluded.created_at',b.subscription.endpoint,a.id,JSON.stringify(b.subscription),new Date().toISOString());return json({ok:true});
+ }
+ if(p==='/api/push/unsubscribe'&&m==='POST'){await ensureNotifications(e);await run(e,'DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?',String(b.endpoint||''),a.id);return json({ok:true})}
  if(p==='/api/me'&&m==='GET'){
   const now=local(),p=resolvePeriod(u.searchParams,now.day);if(!p)return fail('Mes inválido');
   const frozen=await closure(e,p),recs=frozen?[]:await all(e,'SELECT * FROM attendance WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end);
@@ -269,7 +295,7 @@ async function api(r,e){
   const rows=frozen?(frozenUser?.rows||[]):annotatedRows(a,recs,await all(e,'SELECT * FROM verification_failures WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end),p,now.day,exceptions,policies,schedules,await incidentFor(e,p,a.id));
   const todayEx=now.day<a.start_day?{status:'Aún no inicia',reason:'Inicio laboral: '+a.start_day}:dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),policies);
   const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
-  return json({user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:toHebrew(now.day).label,period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:payment(a,rows,p,rates,policies,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  return json({pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:toHebrew(now.day).label,period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:payment(a,rows,p,rates,policies,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);
@@ -430,7 +456,8 @@ async function api(r,e){
   const now=local().day,current=hebrewPeriod(toHebrew(now).id),start=b.start_day,end=b.end_day,kind=b.kind,note=String(b.note||'').trim(),target=b.id||null;
   if(!validCivil(start)||!validCivil(end)||start>end||start<current.start||Date.parse(end)-Date.parse(start)>366*86400000||!['Vacaciones','Festivo'].includes(kind)||note.length>150)return fail('Fechas o tipo inválidos. No se modifican periodos anteriores.');
   if(target&&!await one(e,"SELECT id FROM staff WHERE id=? AND role='employee'",target))return fail('Empleado inválido');
-  const id=random();await e.DB.batch([q(e,'INSERT INTO paid_days VALUES(?,?,?,?,?,?)',id,target,start,end,kind,note),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Día pagado',target||'institución',JSON.stringify({id,start,end,kind}))]);return json({ok:true});
+  const id=random(),format=day=>day.split('-').reverse().join('/'),n=await noticeStatements(e,a.id,kind==='Vacaciones'?'Vacaciones establecidas':'Días festivos establecidos',kind+': del '+format(start)+' al '+format(end)+'.',target);
+  await e.DB.batch([q(e,'INSERT INTO paid_days VALUES(?,?,?,?,?,?)',id,target,start,end,kind,note),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Día pagado',target||'institución',JSON.stringify({id,start,end,kind})),...n.statements]);if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
  }
  if(p==='/api/calendar-policy'&&m==='GET'){
   const today=local().day,current=hebrewPeriod(toHebrew(today).id),policies=await policiesFor(e);
@@ -482,4 +509,4 @@ async function api(r,e){
  }
  return fail('No encontrado',404);
 }
-export default {async fetch(r,e){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
+export default {async fetch(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
