@@ -25,3 +25,19 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: 64fe2c23ffcccf1fbf86fb33428eae86
           WRANGLER_SEND_METRICS: "false"
         run: ./node_modules/.bin/wrangler deploy --config wrangler.demo.toml
+
+      - name: Verificar demo publicada
+        run: |
+          python - <<'PY'
+          import urllib.request,json
+          base='https://kolel-melajim-demo.mizrahieli18.workers.dev'
+          for path in ['/','/empleado.html','/manifest.json','/sw.js','/icon-192.png','/icon-512.png']:
+              with urllib.request.urlopen(base+path,timeout=30) as response:
+                  body=response.read()
+                  assert response.status==200 and len(body)>0,path
+                  if path=='/manifest.json':
+                      m=json.loads(body)
+                      assert m['display']=='standalone' and m['start_url']=='/'
+                  print('OK',path,len(body))
+          print('DEMO_PUBLICA_VERIFICADA')
+          PY
