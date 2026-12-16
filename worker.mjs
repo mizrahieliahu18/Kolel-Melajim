@@ -106,7 +106,7 @@ function annotatedRows(user,rows,failures,p,today,exceptions,policies,schedules,
 async function closure(e,p){const c=await one(e,'SELECT * FROM period_closures WHERE period=?',p.id);const marker=await one(e,"SELECT detail FROM audit WHERE action='Cierre mensual' AND target=?",p.id);if(!c&&!marker)return null;if(!c||!marker||c.start_day!==hebrewPeriod(p.id)?.start||c.end_day!==hebrewPeriod(p.id)?.end||marker.detail!==c.integrity||!equal(c.integrity,await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([c.period,c.closed_at,c.snapshot]))))throw Error('Integridad cierre');const snapshot=JSON.parse(c.snapshot);return {closedAt:c.closed_at,data:snapshot.data,brandName:snapshot.brandName}}
 function report(user,rows,failures,p,today,exceptions,policies){
  const map=new Map(rows.map(r=>[r.day,r])), failed=new Map(failures.map(r=>[r.day,r]));
- return p.days.filter(day=>day<=today&&day>=user.start_day).map(day=>{
+ return p.days.filter(day=>day<=today&&day>=user.start_day&&(!user.end_day||day<=user.end_day)).map(day=>{
   const r=map.get(day),f=failed.get(day),h=toHebrew(day),ex=dayException(user,day,exceptions,policies,h);
   if(ex)return {day,hebrew:h.label,at:r?.at||'',status:ex.status,proof:ex.reason,attempt:''};
   if(r)return {day,hebrew:h.label,at:r.at,status:r.status,proof:r.proof,attempt:''};
@@ -352,6 +352,12 @@ async function api(r,e){
  }
  if(p==='/api/geofence'&&m==='GET'){const fence=await geofence(e);return json({configured:!!fence,radius:fence?.radius??80})}
  if(p==='/api/staff'&&m==='GET')return json({staff:(await all(e,"SELECT * FROM staff WHERE role='employee' ORDER BY name")).map(person)});
+ if(p==='/api/staff/archive'&&m==='POST'){
+  const id=String(b.id||''),target=await one(e,"SELECT id,name FROM staff WHERE id=? AND role='employee' AND active=1",id);
+  if(!target)return fail('Empleado no disponible',404);
+  await e.DB.batch([q(e,"UPDATE staff SET active=0 WHERE id=? AND role='employee'",id),q(e,'DELETE FROM sessions WHERE user_id=?',id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',id),q(e,"INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",'staff-end:'+id,local().day),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Baja de empleado',id,target.name)]);
+  return json({ok:true});
+ }
  if(p==='/api/staff'&&m==='POST'){
   const name=String(b.name||'').trim(),username=String(b.username||'').trim().replace(/ +/g,' ').toLowerCase(),entry=b.entry,grace=Number(b.grace),rawWeekdays=b.weekdays??'0,1,2,3,4,5';
   const weekdays=typeof rawWeekdays==='string'&&/^([0-6])(,[0-6])*$/.test(rawWeekdays)?[...new Set(rawWeekdays.split(',').filter(d=>d!=='6'))].sort().join(','):'';
@@ -425,6 +431,7 @@ async function api(r,e){
    recs=await all(e,'SELECT * FROM attendance WHERE day BETWEEN ? AND ?',period.start,period.end);failures=await all(e,'SELECT * FROM verification_failures WHERE day BETWEEN ? AND ?',period.start,period.end);
    if(!await verifiedRows(e,recs,await reportEvents(e,period)))return fail('Integridad de registros no comprobada',409);
    const policies=await policiesFor(e),exceptions=await exceptionsFor(e,period),rates=await all(e,'SELECT * FROM pay_rates ORDER BY effective_day DESC'),schedules=await schedulesFor(e);incidents=await incidentFor(e,period);
+   staff.splice(0,staff.length,...staff.filter(s=>!s.end_day||s.end_day>=period.start));
    staff.sort((a,b)=>a.name.localeCompare(b.name,'es',{sensitivity:'base'})||a.username.localeCompare(b.username));
    data=staff.map(s=>{const rows=annotatedRows(s,recs.filter(r=>r.user_id===s.id),failures.filter(r=>r.user_id===s.id),period,now.day,exceptions,policies,schedules,incidents);return {user:person(s),rows,summary:summary(rows),payment:payment(s,rows,period,rates,policies,now.day)}});
   }
