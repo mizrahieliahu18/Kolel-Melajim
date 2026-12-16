@@ -43,7 +43,7 @@ try{
  await call('schedules',{id:a,weekday:3,start_day:'2026-09-12',entry:'08:00',grace:0},admin,400);
  await call('pay-rate',{id:a,period:'H5787-07',amount_cents:1200000},admin);
  await call('pay-rate',{id:b,period:'H5787-07',amount_cents:900000},admin);
- await call('calendar-policy',{period:'H5787-07',holiday_mode:'chol_purim',unverified_absence:0,pay_rule:'day1'},admin,403);
+ await call('calendar-policy',{period:'H5787-07',holiday_mode:'chol_purim',unverified_absence:0,pay_rule:'day1'},admin,400);
  await call('paid-days',{id:a,start_day:'2026-09-14',end_day:'2026-09-15',kind:'Vacaciones',note:'Privada'},admin);
  await call('paid-days',{id:'',start_day:'2026-09-22',end_day:'2026-09-22',kind:'Festivo'},admin);
  let ea=await login('examplea');
@@ -95,5 +95,27 @@ try{
  db.prepare("DELETE FROM period_closures WHERE period='H5787-07'").run();await call('report?period=H5787-07',undefined,admin4,500);
  db.prepare('INSERT INTO period_closures VALUES(?,?,?,?,?,?)').run(originalClose.period,originalClose.closed_at,originalClose.snapshot,originalClose.integrity,originalClose.start_day,originalClose.end_day);
  assert.equal((await call('report?period=H5787-07',undefined,admin4)).closedAt,closed.closedAt);
+ const currentRules=await call('calendar-policy',undefined,admin4);
+ await call('calendar-policy',{period:currentRules.next.id,holiday_mode:'yomtov',pay_rule:'day1',divisor:29,weekdays:'1,2,3,4,5'},admin4);
+ assert.equal((await call('calendar-policy',undefined,admin4)).policy.divisor,30);
+ assert.equal((await call('calendar-policy',undefined,admin4)).nextPolicy.divisor,29);
+ assert.deepEqual((await call('report?period=H5787-07',undefined,admin4)).data,closed.data);
+ await call('schedules',{id:existing.id,weekdays:[1,2,3,4,5],start_day:'2026-12-21',end_day:'2027-12-31',entry:'08:30',grace:5},admin4);
+ const batch=(await call('schedules',undefined,admin4));assert.equal(batch.schedules.filter(x=>x.user_id===existing.id).length,5);assert.ok(batch.months.length>=36);assert.equal(batch.years.length,3);
+ await call('schedules',{id:existing.id,weekdays:[1,6],start_day:'2026-12-21',entry:'08:30',grace:5},admin4,400);
+ assert.equal((await call('schedules',undefined,admin4)).schedules.filter(x=>x.user_id===existing.id).length,5);
+ const allPeople=(await call('staff',undefined,admin4)).staff;
+ const groupIds=allPeople.slice(0,2).map(x=>x.id);
+ await call('schedules',{ids:groupIds,weekdays:[1,2],start_day:'2026-12-22',end_day:'2027-02-01',entry:'07:45',grace:3},admin4);
+ const groupSchedules=(await call('schedules',undefined,admin4)).schedules;
+ for(const id of groupIds)assert.equal(groupSchedules.filter(x=>x.user_id===id&&x.start_day==='2026-12-22'&&x.entry==='07:45').length,2);
+ const countBefore=groupSchedules.length;
+ await call('schedules',{ids:[groupIds[0],'missing'],weekdays:[1,2],start_day:'2026-12-23',entry:'08:00',grace:0},admin4,400);
+ assert.equal((await call('schedules',undefined,admin4)).schedules.length,countBefore);
+ await call('schedules',{ids:[],weekdays:[1],start_day:'2026-12-23',entry:'08:00',grace:0},admin4,400);
+ freeze(currentRules.next.start);const nextAdmin=await login('admin',true);
+ const nextReport=await call('report?period='+currentRules.next.id,undefined,nextAdmin);
+ assert.equal(nextReport.data.find(x=>x.user.id===existing.id).payment.divisor,29);
+ assert.equal(nextReport.data.find(x=>x.user.id===existing.id).payment.payDate,currentRules.next.nextPayDate);
   console.log(checks+' comprobaciones HTTP de calendario y pagos, '+dateChecks+' fechas cotejadas; '+JSON.stringify(d.payment));
 }finally{globalThis.Date=RealDate}

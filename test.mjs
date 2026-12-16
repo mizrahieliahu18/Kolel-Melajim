@@ -51,6 +51,22 @@ async function newEmployee(username){
  const res=await call('login',{data:{username,password:'employeePassword1!'}});expect(res,200);return res.r.headers.get('set-cookie').split(';')[0]
 }
 const employee=await newEmployee('daniel');
+expect(await call('network',{cookie:employee}),403);
+expect(await call('network/remove',{cookie:employee,data:{id:'legacy'}}),403);
+const original=expect(await call('network',{cookie:admin}),200).networks;
+assert.equal(original.length,1);assert.equal(original[0].current,true);
+expect(await call('network',{cookie:admin,ip:'192.0.2.9',data:{name:'Segunda conexión'}}),200);
+let nets=expect(await call('network',{cookie:admin,ip:'192.0.2.9'}),200).networks;
+assert.equal(nets.length,2);assert.equal(nets.find(x=>x.name==='Segunda conexión').current,true);
+assert.equal(expect(await call('me',{cookie:employee,ip:'192.0.2.9'}),200).network,true);
+assert.equal(expect(await call('me',{cookie:employee}),200).network,true);
+expect(await call('network',{cookie:admin,ip:'192.0.2.9',data:{name:'Duplicada'}}),200);
+assert.equal(expect(await call('network',{cookie:admin}),200).networks.length,2);
+expect(await call('network/remove',{cookie:admin,data:{id:nets.find(x=>x.name==='Segunda conexión').id}}),200);
+assert.equal(expect(await call('me',{cookie:employee,ip:'192.0.2.9'}),200).network,false);
+assert.equal(expect(await call('me',{cookie:employee}),200).network,true);
+expect(await call('network/remove',{cookie:admin,data:{id:'../../network'}}),400);
+
 expect(await call('staff',{cookie:employee}),403);
 expect(await call('branding',{cookie:employee,data:{name:'Cambio no autorizado'}}),403);
 expect(await call('geofence',{cookie:employee,data:{lat:1,lon:1,accuracy:1,radius:80}}),403);
