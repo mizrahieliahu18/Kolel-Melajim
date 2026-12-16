@@ -6,7 +6,7 @@ let state,tab='report',month='',epoch=0,brand={name:'Kolel Melajim',logo:''},fil
 const dateLabel=d=>new Intl.DateTimeFormat('es-MX',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
 const shortDate=d=>new Intl.DateTimeFormat('es-MX',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
 const initials=name=>name.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()).join('');
-const logoMarkup=()=>brand.logo?'<img src="'+esc(brand.logo)+'" alt="Logotipo institucional">':esc(initials(brand.name));
+const logoMarkup=()=>brand.logo?'<img src="'+esc(brand.logo)+'" alt="Logotipo institucional">':'<img src="/brand-icon.svg" alt="Logotipo de Kolel Melajim">';
 function renderBrand(){document.title=brand.name+' · Asistencia';document.querySelector('#brandName').textContent=brand.name;document.querySelector('#brandMark').innerHTML=logoMarkup()}
 async function api(path,data){let r;try{r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers:data===undefined?{}:{'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});}catch{throw Error('No hay conexión. No se confirmó ningún registro; verifica tu historial al volver a conectarte.')}const j=await r.json();if(!r.ok){const e=Error(j.error||'Error');e.status=r.status;throw e}return j}
 function notice(msg,ok=false){let el=document.querySelector('#notice');if(!el){el=document.createElement('div');el.id='notice';el.setAttribute('role','status');app.prepend(el)}el.className='alert'+(ok?' success':'');el.textContent=msg}

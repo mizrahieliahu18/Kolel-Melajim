@@ -160,6 +160,26 @@ async function api(r,e){
  if(!e.CODE_SECRET||e.CODE_SECRET.length<32)return fail('Configuración del servidor pendiente',503);
  const parsed=m==='POST'?await bodyJSON(r,p==='/api/branding'?300000:p.startsWith('/api/passkey/')?32000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
  if(p==='/api/branding'&&m==='GET')return json(await branding(e));
+ if(p==='/api/setup-info'&&m==='POST'){
+  if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
+  if(!await throttle(e,'setup-ip:'+ip(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  if(!e.SETUP_SECRET||e.SETUP_SECRET.length<32||!equal(String(b.secret||''),e.SETUP_SECRET))return fail('Frase de activación incorrecta',403);
+  if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Autenticador pendiente de configurar',503);
+  return json({key:e.ADMIN_TOTP_SECRET,account:'Kolel Melajim:admin'});
+ }
+ if(p==='/api/activate'&&m==='POST'){
+  if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
+  if(!await throttle(e,'activate-ip:'+ip(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  if(!e.SETUP_SECRET||!equal(String(b.secret||''),e.SETUP_SECRET))return fail('No autorizado',403);
+  const now=Math.floor(Date.now()/30000),code=String(b.code||'');
+  if(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code))))return fail('Código del autenticador incorrecto',403);
+  if(typeof b.password!=='string'||b.password.length<12||b.password.length>128)return fail('Contraseña: 12 a 128 caracteres');
+  const hash=await password(e,b.password);
+  const result=await one(e,"INSERT INTO staff(id,username,name,role,password) SELECT 'admin','admin','Administrador','admin',? WHERE NOT EXISTS(SELECT 1 FROM staff) RETURNING id",hash);
+  if(!result)return fail('Ya configurado',409);
+  await run(e,"INSERT INTO settings VALUES('branding',?) ON CONFLICT(key) DO NOTHING",JSON.stringify({name:'Kolel Melajim',logo:'/brand-icon.svg'}));
+  return json({ok:true});
+ }
  if(p==='/api/bootstrap'&&m==='POST'){
   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Falta configurar doble autenticación',503);
   if(!e.SETUP_SECRET||e.SETUP_SECRET.length<32||!equal(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
@@ -423,4 +443,4 @@ async function api(r,e){
  }
  return fail('No encontrado',404);
 }
-export default {async fetch(r,e){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
+export default {async fetch(r,e){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};

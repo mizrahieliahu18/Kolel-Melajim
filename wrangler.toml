@@ -1,5 +1,5 @@
 name = "puntual-institucion"
-workers_dev = false
+workers_dev = true
 preview_urls = false
 account_id = "64fe2c23ffcccf1fbf86fb33428eae86"
 main = "worker.mjs"

@@ -1,0 +1,37 @@
+name: Publicar piloto funcional
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/functional-deploy.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: melajim-piloto-funcional
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[piloto-funcional]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: 64fe2c23ffcccf1fbf86fb33428eae86
+      PILOT_SETUP_SECRET: ${{ secrets.SETUP_SECRET }}
+      WRANGLER_SEND_METRICS: "false"
+      WRANGLER_HIDE_BANNER: "true"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validar activación privada
+        run: node -e "if((process.env.PILOT_SETUP_SECRET||'').length<32)process.exit(1)"
+      - run: npm ci --no-audit --no-fund
+      - name: Preparar iconos del logo
+        run: |
+          npm install --no-save --package-lock=false @resvg/resvg-js@2.6.2
+          node render-brand-icons.cjs
+      - name: Publicar piloto
+        run: ./node_modules/.bin/wrangler deploy --config wrangler.toml
+      - name: Configurar claves cifradas
+        run: node provision-pilot.mjs
