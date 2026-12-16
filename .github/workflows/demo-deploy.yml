@@ -29,8 +29,15 @@ jobs:
       - name: Verificar demo publicada
         run: |
           python - <<'PY'
-          import urllib.request,json
+          import urllib.request,urllib.error,json
           base='https://kolel-melajim-demo.mizrahieli18.workers.dev'
+          try:
+              urllib.request.urlopen(base,timeout=30)
+          except urllib.error.HTTPError as e:
+              print('PUBLIC_STATUS',e.code)
+              print('PUBLIC_HEADERS',dict(e.headers))
+              print('PUBLIC_BODY',e.read(6000).decode('utf-8','replace'))
+              raise
           for path in ['/','/empleado.html','/manifest.json','/sw.js','/icon-192.png','/icon-512.png']:
               with urllib.request.urlopen(base+path,timeout=30) as response:
                   body=response.read()
