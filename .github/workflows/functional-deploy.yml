@@ -31,7 +31,7 @@ jobs:
         run: |
           npm install --no-save --package-lock=false @resvg/resvg-js@2.6.2
           node render-brand-icons.cjs
-      - name: Publicar piloto
+      - name: Aplicar dirección institucional\n        run: node institutional-subdomain.mjs\n      - name: Publicar piloto
         run: ./node_modules/.bin/wrangler deploy --config wrangler.toml
       - name: Configurar claves cifradas
         run: node provision-pilot.mjs
