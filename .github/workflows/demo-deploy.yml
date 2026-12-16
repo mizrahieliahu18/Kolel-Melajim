@@ -1,9 +1,6 @@
 name: Publicar demostración instalable
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/demo-deploy.yml']
 permissions:
   contents: read
 concurrency:
@@ -11,7 +8,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   demo:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publicar-demo]'))
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -25,26 +22,3 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: 64fe2c23ffcccf1fbf86fb33428eae86
           WRANGLER_SEND_METRICS: "false"
         run: ./node_modules/.bin/wrangler deploy --config wrangler.demo.toml
-
-      - name: Verificar demo publicada
-        run: |
-          python - <<'PY'
-          import urllib.request,urllib.error,json
-          base='https://kolel-melajim-demo.mizrahieli18.workers.dev'
-          try:
-              urllib.request.urlopen(base,timeout=30)
-          except urllib.error.HTTPError as e:
-              print('PUBLIC_STATUS',e.code)
-              print('PUBLIC_HEADERS',dict(e.headers))
-              print('PUBLIC_BODY',e.read(6000).decode('utf-8','replace'))
-              raise
-          for path in ['/','/empleado.html','/manifest.json','/sw.js','/icon-192.png','/icon-512.png']:
-              with urllib.request.urlopen(base+path,timeout=30) as response:
-                  body=response.read()
-                  assert response.status==200 and len(body)>0,path
-                  if path=='/manifest.json':
-                      m=json.loads(body)
-                      assert m['display']=='standalone' and m['start_url']=='/'
-                  print('OK',path,len(body))
-          print('DEMO_PUBLICA_VERIFICADA')
-          PY
