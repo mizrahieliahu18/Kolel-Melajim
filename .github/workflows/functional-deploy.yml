@@ -47,3 +47,5 @@ jobs:
 # Monto mensual con vigencia indefinida; aclaración en formulario.
 
 # Dar de baja empleados conservando registros.
+
+# Excluir bajas del listado activo y detener nuevas jornadas.

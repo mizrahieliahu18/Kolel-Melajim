@@ -351,7 +351,7 @@ async function api(r,e){
   return json({ok:true,radius:b.radius});
  }
  if(p==='/api/geofence'&&m==='GET'){const fence=await geofence(e);return json({configured:!!fence,radius:fence?.radius??80})}
- if(p==='/api/staff'&&m==='GET')return json({staff:(await all(e,"SELECT * FROM staff WHERE role='employee' ORDER BY name")).map(person)});
+ if(p==='/api/staff'&&m==='GET')return json({staff:(await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-end:'||staff.id) AS end_day FROM staff WHERE role='employee' ORDER BY name")).filter(x=>x.active).map(person)});
  if(p==='/api/staff/archive'&&m==='POST'){
   const id=String(b.id||''),target=await one(e,"SELECT id,name FROM staff WHERE id=? AND role='employee' AND active=1",id);
   if(!target)return fail('Empleado no disponible',404);
@@ -427,7 +427,7 @@ async function api(r,e){
   const now=local(),period=resolvePeriod(p==='/api/close'?new URLSearchParams({period:String(b.period||'')}):u.searchParams,now.day);if(!period)return fail('Mes inválido');
   const frozen=await closure(e,period);let data=frozen?.data,incidents=[],recs=[],failures=[];
   if(!frozen){
-   const staff=await all(e,"SELECT * FROM staff WHERE role='employee' ORDER BY name");
+   const staff=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-end:'||staff.id) AS end_day FROM staff WHERE role='employee' ORDER BY name");
    recs=await all(e,'SELECT * FROM attendance WHERE day BETWEEN ? AND ?',period.start,period.end);failures=await all(e,'SELECT * FROM verification_failures WHERE day BETWEEN ? AND ?',period.start,period.end);
    if(!await verifiedRows(e,recs,await reportEvents(e,period)))return fail('Integridad de registros no comprobada',409);
    const policies=await policiesFor(e),exceptions=await exceptionsFor(e,period),rates=await all(e,'SELECT * FROM pay_rates ORDER BY effective_day DESC'),schedules=await schedulesFor(e);incidents=await incidentFor(e,period);
