@@ -1,0 +1,10 @@
+name = "kolel-melajim-demo"
+main = "demo-worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+account_id = "64fe2c23ffcccf1fbf86fb33428eae86"
+[assets]
+directory = "./demo_public"
+binding = "ASSETS"
+run_worker_first = true
