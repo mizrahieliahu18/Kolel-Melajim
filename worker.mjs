@@ -207,8 +207,8 @@ async function api(r,e){
   }
  }
  if(p==='/api/login'&&m==='POST'){
-  const name=typeof b.username==='string'?b.username.trim().toLowerCase():'',pass=b.password;
-  if(!/^[a-z0-9._-]{3,40}$/.test(name)||typeof pass!=='string'||pass.length>128)return fail('Usuario o contraseña incorrectos',401);
+  const name=typeof b.username==='string'?b.username.trim().replace(/ +/g,' ').toLowerCase():'',pass=b.password;
+  if(!/^[a-z0-9._ -]{3,40}$/.test(name)||typeof pass!=='string'||pass.length>128)return fail('Usuario o contraseña incorrectos',401);
   // Store only a keyed fingerprint of the connecting network for abuse throttling.
   const ipKey=await hmac(e.CODE_SECRET,'rate-ip:'+ip(r));
   if(!await throttle(e,'login-ip:'+ipKey,35,300)||!await throttle(e,'login-account:'+await hmac(e.CODE_SECRET,'rate-user:'+name),8,300))return fail('Intenta más tarde',429);
@@ -353,10 +353,10 @@ async function api(r,e){
  if(p==='/api/geofence'&&m==='GET'){const fence=await geofence(e);return json({configured:!!fence,radius:fence?.radius??80})}
  if(p==='/api/staff'&&m==='GET')return json({staff:(await all(e,"SELECT * FROM staff WHERE role='employee' ORDER BY name")).map(person)});
  if(p==='/api/staff'&&m==='POST'){
-  const name=String(b.name||'').trim(),username=String(b.username||'').trim().toLowerCase(),entry=b.entry,grace=Number(b.grace),rawWeekdays=b.weekdays??'0,1,2,3,4,5';
+  const name=String(b.name||'').trim(),username=String(b.username||'').trim().replace(/ +/g,' ').toLowerCase(),entry=b.entry,grace=Number(b.grace),rawWeekdays=b.weekdays??'0,1,2,3,4,5';
   const weekdays=typeof rawWeekdays==='string'&&/^([0-6])(,[0-6])*$/.test(rawWeekdays)?[...new Set(rawWeekdays.split(',').filter(d=>d!=='6'))].sort().join(','):'';
   const today=local().day,start=b.start_day??today,tracking=start>today?start:today;
-  if(!name||name.length>100||!/^[a-z0-9._-]{3,40}$/.test(username)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120||!weekdays||!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000||typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Revisa los datos: contraseña de 8 caracteres como mínimo y fecha de inicio válida.');
+  if(!name||name.length>100||!/^[a-z0-9._ -]{3,40}$/.test(username)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120||!weekdays||!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000||typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Revisa los datos: contraseña de 8 caracteres como mínimo y fecha de inicio válida.');
   if(await one(e,'SELECT 1 FROM staff WHERE username=?',username))return fail('Usuario existente',409);
   const id=random();await e.DB.batch([q(e,"INSERT INTO staff(id,username,name,role,password,entry,weekdays,grace,start_day,tracking_start) VALUES(?,?,?,'employee',?,?,?,?,?,?)",id,username,name,await password(e,b.password),entry,weekdays,grace,start,tracking),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Alta',id,JSON.stringify({name,start,tracking}))]);return json({ok:true});
  }

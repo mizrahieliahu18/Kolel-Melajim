@@ -41,3 +41,5 @@ jobs:
 # Comparación de activación tolerante a espacios exteriores.
 
 # Contraseña mínima: ocho caracteres a solicitud del propietario.
+
+# Usuarios con espacios admitidos en alta e inicio de sesión.
