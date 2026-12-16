@@ -35,3 +35,5 @@ jobs:
         run: ./node_modules/.bin/wrangler deploy --config wrangler.toml
       - name: Configurar claves cifradas
         run: node provision-pilot.mjs
+
+# Activación: admitir ruta canónica sin extensión.
