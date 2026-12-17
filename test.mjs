@@ -204,6 +204,18 @@ expect(await call('incidents',{cookie:lateCookie,data:{day:lateResult.day,reason
 assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,false);
 assert.equal(db.prepare('SELECT at FROM attendance WHERE user_id=? AND day=?').get(lateUser.id,lateResult.day).at,lateResult.at);
 
+
+// Full editing: defaults, salary, explicit overrides, and prior schedule history.
+const fullCookie=await newEmployee('fullprofile'),fullMe=expect(await call('me',{cookie:fullCookie}),200),fullId=fullMe.user.id;
+const fullToday=fullMe.today,tomorrowDate=new Date(fullToday+'T12:00:00Z');tomorrowDate.setUTCDate(tomorrowDate.getUTCDate()+1);const fullTomorrow=tomorrowDate.toISOString().slice(0,10);
+const fullPeriod=expect(await call('pay-rate',{cookie:admin}),200).period;
+expect(await call('staff/edit',{cookie:admin,data:{id:fullId,name:'Perfil completo',username:'fullprofile',entry:'08:30',grace:15,weekdays:'1,3,5',schedule_start:fullTomorrow,replace_schedules:true,start_day:fullMe.user.start_day,amount_cents:1600000,salary_period:fullPeriod.id}}),200);
+const fullStaff=expect(await call('staff',{cookie:admin}),200).staff.find(x=>x.id===fullId);assert.equal(fullStaff.entry,'08:30');assert.equal(fullStaff.grace,15);assert.equal(fullStaff.weekdays,'1,3,5');
+assert.equal(expect(await call('me',{cookie:fullCookie}),200).todaySchedule.entry,'23:59');
+assert.equal(expect(await call('pay-rate',{cookie:admin}),200).rates.find(x=>x.user_id===fullId).amount_cents,1600000);
+expect(await call('staff/edit',{cookie:admin,data:{id:fullId,name:'Perfil completo',username:'fullprofile',entry:'25:00'}}),400);
+expect(await call('staff/edit',{cookie:admin,data:{id:fullId,name:'Perfil completo',username:'fullprofile',weekdays:'6'}}),400);
+const fakeTomorrow=new Date(fullTomorrow+'T16:00:00Z').getTime();try{freeze(fakeTomorrow);const futureMe=expect(await call('me',{cookie:fullCookie}),200);assert.equal(futureMe.todaySchedule.entry,'08:30');assert.equal(futureMe.todaySchedule.grace,15)}finally{globalThis.Date=RealDate}
 // Recovery requires both owner phrase and a fresh second factor, and preserves institutional records.
 const beforeRecovery={staff:db.prepare('SELECT COUNT(*) n FROM staff').get().n,attendance:db.prepare('SELECT COUNT(*) n FROM attendance').get().n,rates:db.prepare('SELECT COUNT(*) n FROM pay_rates').get().n};
 expect(await call('recover-admin',{data:{secret:'wrong',password:'newAdminPass123!',code:'000000'}}),403);
