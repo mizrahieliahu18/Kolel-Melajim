@@ -7,6 +7,11 @@ await req('notification-preferences',{reminders:false},people[3].cookie);assert.
 await req('paid-days',{id:people[2].id,start_day:'2026-12-17',end_day:'2026-12-17',kind:'Vacaciones'},admin);db.prepare("INSERT INTO schedules VALUES('custom',?,4,'2026-12-16',NULL,'10:00',10)").run(people[1].id);db.prepare('UPDATE staff SET active=0 WHERE id=?').run(people[4].id);
 freeze('2026-12-17T14:55:00Z');await req('checkin',{},people[5].cookie);freeze('2026-12-17T14:59:00Z');await remindArrivals(e);assert.equal(db.prepare("SELECT COUNT(*) n FROM notices WHERE id LIKE 'arrival:%'").get().n,0);
 freeze('2026-12-17T15:00:00Z');await remindArrivals(e);const targets=()=>db.prepare("SELECT user_id FROM notice_recipients WHERE notice_id LIKE 'arrival:%'").all().map(x=>x.user_id);assert.deepEqual(targets(),[people[0].id]);await remindArrivals(e);assert.equal(targets().length,1);
+freeze('2026-12-17T15:08:00Z');await remindArrivals(e);assert.equal(db.prepare("SELECT COUNT(*) n FROM notices WHERE id LIKE 'deadline:%'").get().n,0);
+freeze('2026-12-17T15:09:00Z');await remindArrivals(e);const warningId='deadline:'+people[0].id+':2026-12-17';assert.ok(db.prepare('SELECT body FROM notices WHERE id=?').get(warningId).body.includes('09:10'));await remindArrivals(e);assert.equal(db.prepare('SELECT COUNT(*) n FROM notices WHERE id=?').get(warningId).n,1);
 freeze('2026-12-17T16:00:00Z');await remindArrivals(e);assert.ok(targets().includes(people[1].id));assert.equal(targets().length,2);
-freeze('2026-12-19T15:00:00Z');await remindArrivals(e);assert.equal(targets().length,2);
-console.log('Recordatorios comprobados: horario individual, sin duplicados, vacaciones, Shabat, preferencias privadas y empleados ya registrados o dados de baja.');}finally{globalThis.Date=RealDate}
+await req('notification-preferences',{deadline:false},people[0].cookie);db.prepare('UPDATE staff SET grace=1 WHERE id=?').run(people[2].id);
+freeze('2026-12-18T15:00:00Z');await remindArrivals(e);assert.ok(db.prepare('SELECT 1 FROM notices WHERE id=?').get('deadline:'+people[2].id+':2026-12-18'));assert.ok(!db.prepare('SELECT 1 FROM notices WHERE id=?').get('arrival:'+people[2].id+':2026-12-18'));
+freeze('2026-12-18T15:09:00Z');await remindArrivals(e);assert.ok(!db.prepare('SELECT 1 FROM notices WHERE id=?').get('deadline:'+people[0].id+':2026-12-18'));
+const beforeShabat=targets().length;freeze('2026-12-19T15:00:00Z');await remindArrivals(e);assert.equal(targets().length,beforeShabat);
+console.log('Recordatorios comprobados: horario individual, inicio y un minuto antes del límite, sin duplicados, vacaciones, Shabat y switches independientes y empleados ya registrados o dados de baja.');}finally{globalThis.Date=RealDate}

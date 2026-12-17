@@ -216,6 +216,16 @@ assert.equal(expect(await call('pay-rate',{cookie:admin}),200).rates.find(x=>x.u
 expect(await call('staff/edit',{cookie:admin,data:{id:fullId,name:'Perfil completo',username:'fullprofile',entry:'25:00'}}),400);
 expect(await call('staff/edit',{cookie:admin,data:{id:fullId,name:'Perfil completo',username:'fullprofile',weekdays:'6'}}),400);
 const fakeTomorrow=new Date(fullTomorrow+'T16:00:00Z').getTime();try{freeze(fakeTomorrow);const futureMe=expect(await call('me',{cookie:fullCookie}),200);assert.equal(futureMe.todaySchedule.entry,'08:30');assert.equal(futureMe.todaySchedule.grace,15)}finally{globalThis.Date=RealDate}
+
+// Device state must be confirmed for this authenticated account.
+expect(await call('push/status',{data:{}}),401);
+const vapid=await import('web-push'),deviceKeys=vapid.default.generateVAPIDKeys();env.VAPID_PUBLIC_KEY=deviceKeys.publicKey;env.VAPID_PRIVATE_KEY=deviceKeys.privateKey;
+const testDevice={endpoint:'https://fcm.googleapis.com/fcm/send/test-switch',keys:{p256dh:deviceKeys.publicKey,auth:Buffer.from('1234567890123456').toString('base64url')}};
+expect(await call('push/subscribe',{cookie:fullCookie,data:{subscription:testDevice}}),200);
+assert.equal(expect(await call('push/status',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200).subscribed,true);
+assert.equal(expect(await call('push/status',{cookie:pdfEmployee,data:{endpoint:testDevice.endpoint}}),200).subscribed,false);
+expect(await call('push/unsubscribe',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200);
+assert.equal(expect(await call('push/status',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200).subscribed,false);
 // Recovery requires both owner phrase and a fresh second factor, and preserves institutional records.
 const beforeRecovery={staff:db.prepare('SELECT COUNT(*) n FROM staff').get().n,attendance:db.prepare('SELECT COUNT(*) n FROM attendance').get().n,rates:db.prepare('SELECT COUNT(*) n FROM pay_rates').get().n};
 expect(await call('recover-admin',{data:{secret:'wrong',password:'newAdminPass123!',code:'000000'}}),403);

@@ -276,7 +276,7 @@ async function api(r,e,ctx){
   await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
 
- if(p==='/api/notification-preferences'&&m==='GET')return json({preferences:await notificationPreferences(e,a.id)});
+ if(p==='/api/notification-preferences'&&m==='GET')return json({preferences:await notificationPreferences(e,a.id),publicKey:e.VAPID_PUBLIC_KEY||''});
  if(p==='/api/notification-preferences'&&m==='POST'){
   const previous=await notificationPreferences(e,a.id),next={...previous};
   for(const key of Object.keys(notificationDefaults)){if(b[key]!==undefined){if(typeof b[key]!=='boolean')return fail('Preferencias inválidas.');next[key]=b[key]}}
@@ -296,9 +296,13 @@ async function api(r,e,ctx){
   const n=await noticeStatements(e,a.id,title,body);await e.DB.batch([...n.statements,q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Aviso a abrejim',n.id,title)]);
   if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
  }
+ if(p==='/api/push/status'&&m==='POST'){
+  await ensureNotifications(e);const endpoint=typeof b.endpoint==='string'?b.endpoint:'';
+  return json({configured:!!(e.VAPID_PUBLIC_KEY&&e.VAPID_PRIVATE_KEY),subscribed:!!endpoint&&!!await one(e,'SELECT 1 FROM push_subscriptions WHERE endpoint=? AND user_id=?',endpoint,a.id),publicKey:e.VAPID_PUBLIC_KEY||''});
+ }
  if(p==='/api/push/subscribe'&&m==='POST'){
   if(!validSubscription(b.subscription))return fail('Este dispositivo no generó una suscripción válida.');
-  if(!e.VAPID_PUBLIC_KEY)return fail('Las notificaciones aún no están disponibles.',503);
+  if(!e.VAPID_PUBLIC_KEY||!e.VAPID_PRIVATE_KEY)return fail('Las notificaciones aún no están disponibles.',503);
   await ensureNotifications(e);
   const count=await one(e,'SELECT COUNT(*) n FROM push_subscriptions WHERE user_id=?',a.id);
   if(count.n>=5&&!await one(e,'SELECT 1 FROM push_subscriptions WHERE endpoint=? AND user_id=?',b.subscription.endpoint,a.id))return fail('Ya tienes cinco dispositivos activados.');
@@ -562,12 +566,13 @@ export async function remindArrivals(e){
  const people=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history FROM staff WHERE role='employee' AND active=1 AND EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=staff.id)");
  const policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),deliveries=[];
  for(const user of people){
-  if(now.day<user.start_day||now.day<user.tracking_start||dayException(user,now.day,exceptions,policies)||(await notificationPreferences(e,user.id)).reminders===false)continue;
-  const schedule=workSchedule(user,now.day,schedules),entry=Number(schedule.entry.slice(0,2))*60+Number(schedule.entry.slice(3,5));
-  if(minute<entry||minute-entry>=15||await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',user.id,now.day))continue;
-  const id='arrival:'+user.id+':'+now.day;if(await one(e,'SELECT 1 FROM notices WHERE id=?',id))continue;
-  const notice=await noticeStatements(e,'system','Recuerda registrar tu llegada','Tu horario de estudio comienza a las '+schedule.entry+'. Registra tu llegada al estar en la institución.',user.id,'employee','reminders',id);
-  await e.DB.batch(notice.statements);deliveries.push(deliverNotice(e,id));
+  if(now.day<user.start_day||now.day<user.tracking_start||dayException(user,now.day,exceptions,policies)||await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',user.id,now.day))continue;
+  const preferences=await notificationPreferences(e,user.id),schedule=workSchedule(user,now.day,schedules),entry=Number(schedule.entry.slice(0,2))*60+Number(schedule.entry.slice(3,5)),limit=entry+schedule.grace,warning=limit-1;
+  const combined=warning===entry&&preferences.reminders&&preferences.deadline;
+  const candidates=[];
+  if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<3)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Registra tu llegada al estar en la institución.'});
+  if(preferences.deadline&&minute===warning)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:'Falta un minuto para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Regístrate si ya estás en la institución.'});
+  for(const candidate of candidates){if(await one(e,'SELECT 1 FROM notices WHERE id=?',candidate.id))continue;const notice=await noticeStatements(e,'system',candidate.title,candidate.body,user.id,'employee',candidate.category,candidate.id);await e.DB.batch(notice.statements);deliveries.push(deliverNotice(e,notice.id))}
  }
  await Promise.allSettled(deliveries);
 }

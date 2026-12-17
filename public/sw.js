@@ -1,6 +1,6 @@
 // Never cache API responses, login sessions, salary, attendance, or location.
-const CACHE='puntual-offline-1';
-self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.add('/offline.html')).then(()=>self.skipWaiting())));
+const CACHE='puntual-offline-2';
+self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.add('/offline.html')).catch(()=>{}).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('puntual-offline-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{
  const u=new URL(event.request.url);
@@ -13,13 +13,13 @@ async function openDestination(url){const windows=await clients.matchAll({type:'
 const notificationIcon='/icon-192.png?v=logo2';
 self.addEventListener('push',event=>{event.waitUntil((async()=>{
  let n={};try{n=event.data.json()||{}}catch{}
- const me=await currentAccount(),matching=me?.user?.id===n.user,url=n.category==='reminders'?'/?registro=1':'/?avisos=1';
- const actions=matching&&n.category==='reminders'&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrar llegada'}]:[];
+ const me=await currentAccount(),matching=me?.user?.id===n.user,url=['reminders','deadline'].includes(n.category)?'/?registro=1':'/?avisos=1';
+ const actions=matching&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrar llegada'}]:[];
  await self.registration.showNotification(matching?n.title:'Kolel Melajim',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:'notice-'+n.id,actions,data:{url,user:n.user,day:n.day,category:n.category}});
 })())});
 self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil((async()=>{
- const data=event.notification.data||{},url=data.category==='reminders'?'/?registro=1':'/?avisos=1';
- if(event.action==='checkin'&&data.category==='reminders'){
+ const data=event.notification.data||{},url=['reminders','deadline'].includes(data.category)?'/?registro=1':'/?avisos=1';
+ if(event.action==='checkin'&&['reminders','deadline'].includes(data.category)){
   const me=await currentAccount();if(!me||me.user.id!==data.user||me.today!==data.day){await openDestination('/?registro=1');return}
   if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
   try{
