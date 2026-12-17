@@ -313,3 +313,38 @@ button.recovery-link{display:block;background:transparent;color:#245a4d;text-dec
 .permission-help{font-size:.85rem;line-height:1.55;color:#715018;background:#fff4d9;border-radius:10px;padding:12px;margin:10px 0 0;overflow-wrap:anywhere}
 
 button.justify-late-link{grid-column:1/-1;justify-self:start;border:0;box-shadow:none;background:transparent;color:#215c49;font-size:.9rem;font-weight:700;text-decoration:underline;text-underline-offset:3px;padding:6px 0}
+
+/* Consistent controls and stable mobile navigation. */
+#app{overflow-anchor:none;scroll-margin-top:96px}
+#app [id],#app label{scroll-margin-top:96px}
+#app[aria-busy="true"]::after{content:'Cargando…';position:fixed;right:18px;top:88px;z-index:8;padding:9px 14px;border:1px solid #c6d9ce;border-radius:24px;background:#fff;color:#225144;font-size:13px;font-weight:650;box-shadow:0 4px 18px #183b3c15;pointer-events:none}
+.action-icon,.justify-late-link svg{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:20px;height:20px}
+.action-icon svg{width:20px;height:20px;display:block}
+button.justify-late-link{display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:10px 0;text-decoration:none;line-height:1.35;text-align:left}
+button.justify-late-link:hover{color:#143f32;background:transparent;text-decoration:underline;text-underline-offset:4px}
+details>summary{display:flex;align-items:center;gap:12px;justify-content:space-between;list-style:none;min-height:44px;line-height:1.45;padding:8px 0}
+details>summary::-webkit-details-marker{display:none}
+details>summary::after{content:'';width:9px;height:9px;border-right:1.8px solid currentColor;border-bottom:1.8px solid currentColor;transform:rotate(45deg);flex:0 0 auto;margin:0 4px 4px 8px}
+details[open]>summary::after{transform:rotate(225deg);margin-top:8px}
+details>summary:focus-visible{outline:2px solid #318e73;outline-offset:5px;border-radius:4px}
+details[open]>summary{margin-bottom:12px}
+.account-tabs{gap:4px}.account-tabs button{min-width:0;padding:12px 8px;font-size:14px;line-height:1.35;overflow-wrap:anywhere}
+.account-settings>section{padding-top:8px}.account-settings form>button+button{margin:12px 0 0 8px}
+.biometric-status{border-left:3px solid #b79a51;background:#edf4ee;color:#2b5746;padding:14px 16px;border-radius:0 12px 12px 0;margin:20px 0;line-height:1.5;font-size:14px}
+#biometricsForm>.footer-note{margin-bottom:18px}#biometricsOptions>p{line-height:1.6}
+.header #top{flex:0 0 auto}.header #top .line{flex-wrap:nowrap;gap:8px}
+.header .brand-text strong{line-height:1.25}.header .brand-text small{line-height:1.35}
+.feedback-dialog::backdrop{backdrop-filter:none;background:#092c3470}
+.feedback-dialog textarea{font-size:16px}
+button,a,input,select,textarea,summary{-webkit-tap-highlight-color:transparent}
+@media(max-width:480px){
+ .header .head-inner{gap:10px;padding:10px 14px}.header .brand{gap:8px}.header .mark{width:40px;height:40px}.header .brand-text strong{font-size:15px}.header .brand-text small{font-size:10px}
+ .header #top .line{gap:6px}.header button.header-icon{width:38px;height:40px;min-width:38px;min-height:40px;padding:8px}.header #logout{min-height:40px;padding:8px;font-size:12px}
+ .account-tabs button{font-size:13px;padding:12px 5px}.account-settings form>button{width:100%}.account-settings form>button+button{margin:12px 0 0}
+ .feedback-dialog{max-height:calc(100dvh - 40px);padding-right:22px;padding-left:22px}.feedback-dialog button:not(.dialog-close){max-width:100%;white-space:normal}
+ input,select,textarea{font-size:16px}.back-nav{padding:10px 14px 0}
+}
+@media(max-width:359px){.header .brand-text small{display:none}.header .brand-text strong{font-size:14px}.header .mark{width:34px;height:36px}.header .brand{gap:6px}.header button.header-icon{width:34px;min-width:34px}.header #top .line{gap:4px}.account-settings{padding:18px}}
+.account-tabs button{flex:1 0 auto;white-space:nowrap;overflow-wrap:normal}
+@media(min-width:360px) and (max-width:480px){.header button.header-icon{width:44px;height:44px;min-width:44px;min-height:44px}.header #logout{min-height:44px}}
+@media(max-width:480px){main input:not([type=checkbox]):not([type=radio]),main select,main textarea{font-size:16px}}
