@@ -1,9 +1,10 @@
+import {expandPaidDays,makePaidVersion,updatePaidVersions} from './paid-repeat.mjs';
 import {ensureNotifications,validSubscription,noticeStatements,deliverNotice} from './notifications.mjs';
 import {pdfReport} from './pdf-report.mjs';
 import {createHmac} from 'node:crypto';
 import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
 import {xlsx} from './xlsx.mjs';
-import {toHebrew,period as hebrewPeriod,periods,holiday,absenceEstimate,validCivil,civil} from './hebrew.mjs';
+import {toHebrew,period as hebrewPeriod,periods,holiday,absenceEstimate,validCivil,civil,leap} from './hebrew.mjs';
 import {decode32,totp} from './mfa.mjs';
 const enc=new TextEncoder();
 const localFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
@@ -91,7 +92,7 @@ const periodInfo=p=>({id:p.id,label:p.label,start:p.start,end:p.end,length:p.len
 let optionsKey='',optionsCache=[];const periodOptions=today=>{const key=toHebrew(today).id;if(key!==optionsKey){optionsCache=periods(today,60).map(periodInfo);optionsKey=key}return optionsCache};
 const policyFor=(policies,day)=>({...defaultPolicy,...policies.find(x=>x.effective_day<=day)});
 async function policiesFor(e){const rows=await all(e,"SELECT value FROM settings WHERE key LIKE 'policy:%'");return rows.map(x=>JSON.parse(x.value)).sort((a,b)=>b.effective_day.localeCompare(a.effective_day))}
-async function exceptionsFor(e,p,user){return user?all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=? AND (user_id IS NULL OR user_id=?)',p.end,p.start,user):all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=?',p.end,p.start)}
+async function exceptionsFor(e,p,user){const rows=user?await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=? AND (user_id IS NULL OR user_id=?)',p.end,p.start,user):await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=?',p.end,p.start);const metadata=await all(e,"SELECT key,value FROM settings WHERE key LIKE 'paid-repeat:%'");return expandPaidDays(rows,metadata,p,user)}
 function dayException(user,day,exceptions,policies,h=toHebrew(day)){
  user=profileForDay(user,day);
  const policy=policyFor(policies,day);
@@ -123,13 +124,13 @@ function payment(user,rows,p,rates,policies,today){
  if(!p.hebrew)return null;
  const policy=policyFor(policies,p.start),divisor=policy.divisor;
  const rate=rates.find(r=>r.user_id===user.id&&r.effective_day<=p.start);
- const absent=rows.filter(r=>r.status==='Sin registro'&&r.incident?.status!=='Aceptada').length;
+ const absent=rows.filter(r=>r.status==='Sin registro'&&(!r.incident||r.incident.status==='Rechazada')).length;
  const units=user.start_day>p.end?0:user.start_day<=p.start?divisor:p.days.filter(day=>day>=user.start_day).length;
  const base=rate?.amount_cents??null,coveredDays=Math.min(divisor,units),proportional=base===null?null:Math.round(base*coveredDays/divisor),discount=base===null?null:Math.min(proportional,Math.round(base*absent/divisor));
  const result={baseCents:base,coveredDays,partial:coveredDays!==divisor,proportionalCents:proportional,dailyCents:base===null?null:Math.round(base/divisor),discountCents:discount,netCents:base===null?null:proportional-discount};
  const trackingIncomplete=rows.some(r=>r.status==='Sin historial');
  const payDate=policy.pay_rule==='day1'?p.nextPayDate:p.length===30?p.end:p.nextPayDate;
- return {...result,absences:absent,divisor,estimated:true,payDate,pendingClose:today<=p.end,trackingIncomplete,unverifiedPolicy:'No se descuenta'};
+ return {...result,pendingIncidents:rows.filter(r=>r.incident?.status==='Pendiente').length,absences:absent,divisor,estimated:true,payDate,pendingClose:today<=p.end,trackingIncomplete,unverifiedPolicy:'No se descuenta'};
 }
 async function reportEvents(e,p,user){
  // UTC audit times can belong to the following civil day. Filter by signed workday.
@@ -276,7 +277,7 @@ async function api(r,e,ctx){
  }
 
  if(p==='/api/notifications'&&m==='GET'){
-  await ensureNotifications(e);const notices=a.role==='admin'?await all(e,'SELECT n.*, (SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n ORDER BY created_at DESC LIMIT 50'):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id);
+  await ensureNotifications(e);const notices=a.role==='admin'?await all(e,'SELECT n.*,CASE WHEN r.user_id IS NULL THEN n.created_at ELSE r.read_at END read_at,(SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n LEFT JOIN notice_recipients r ON r.notice_id=n.id AND r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id);
   return json({notices,publicKey:e.VAPID_PUBLIC_KEY||''});
  }
  if(p==='/api/notifications/read'&&m==='POST'){await ensureNotifications(e);await run(e,'UPDATE notice_recipients SET read_at=? WHERE user_id=? AND notice_id=?',new Date().toISOString(),a.id,String(b.id||''));return json({ok:true})}
@@ -290,7 +291,6 @@ async function api(r,e,ctx){
   if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
  }
  if(p==='/api/push/subscribe'&&m==='POST'){
-  if(a.role!=='employee')return fail('Solo empleados',403);
   if(!validSubscription(b.subscription))return fail('Este dispositivo no generó una suscripción válida.');
   if(!e.VAPID_PUBLIC_KEY)return fail('Las notificaciones aún no están disponibles.',503);
   await ensureNotifications(e);
@@ -355,7 +355,9 @@ async function api(r,e,ctx){
   if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
   const record=await one(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,day);if(record?.status==='Puntual')return fail('Llegada puntual ya acreditada',409);
   if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe una incidencia para ese día',409);
-  try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Incidencia presentada',a.id,day)])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
+  const n=await noticeStatements(e,a.id,'Incidencia pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+'\nPendiente de revisión. No se descuenta mientras está pendiente.',null,'admin');
+  try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Incidencia presentada',a.id,day),...n.statements])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
+  if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));
   return json({ok:true});
  }
  if(a.role!=='admin')return fail('Sin permiso',403);
@@ -477,13 +479,25 @@ async function api(r,e,ctx){
   const now=local().day,cur=hebrewPeriod(toHebrew(now).id);
   return json({rates,period:periodInfo(cur),next:periodInfo(hebrewPeriod(toHebrew(cur.nextPayDate).id))});
  }
- if(p==='/api/paid-days'&&m==='GET')return json({days:await all(e,'SELECT paid_days.*,staff.name AS employee FROM paid_days LEFT JOIN staff ON staff.id=paid_days.user_id ORDER BY start_day DESC LIMIT 200')});
- if(p==='/api/paid-days'&&m==='POST'){
-  const now=local().day,current=hebrewPeriod(toHebrew(now).id),start=b.start_day,end=b.end_day,kind=b.kind,note=String(b.note||'').trim(),target=b.id||null;
-  if(!validCivil(start)||!validCivil(end)||start>end||start<current.start||Date.parse(end)-Date.parse(start)>366*86400000||!['Vacaciones','Festivo'].includes(kind)||note.length>150)return fail('Fechas o tipo inválidos. No se modifican periodos anteriores.');
-  if(target&&!await one(e,"SELECT id FROM staff WHERE id=? AND role='employee'",target))return fail('Empleado inválido');
-  const id=random(),format=day=>day.split('-').reverse().join('/'),n=await noticeStatements(e,a.id,kind==='Vacaciones'?'Vacaciones establecidas':'Días festivos establecidos',kind+': del '+format(start)+' al '+format(end)+'.',target);
-  await e.DB.batch([q(e,'INSERT INTO paid_days VALUES(?,?,?,?,?,?)',id,target,start,end,kind,note),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Día pagado',target||'institución',JSON.stringify({id,start,end,kind})),...n.statements]);if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
+ if(p==='/api/paid-days'&&m==='GET'){
+  const rows=await all(e,'SELECT paid_days.*,staff.name AS employee FROM paid_days LEFT JOIN staff ON staff.id=paid_days.user_id ORDER BY start_day DESC LIMIT 200'),metadata=await all(e,"SELECT key,value FROM settings WHERE key LIKE 'paid-repeat:%'"),staff=await all(e,"SELECT id,name FROM staff WHERE role='employee'");
+  const meta=new Map(metadata.map(r=>[r.key.slice('paid-repeat:'.length),JSON.parse(r.value)])),now=local().day,future=expandPaidDays([],metadata,{start:now,end:civil(Math.floor(Date.parse(now+'T12:00:00Z')/86400000)+800)}).filter(r=>r.start_day>=now).sort((a,b)=>a.start_day.localeCompare(b.start_day));
+  return json({days:rows.flatMap(r=>{const v=meta.get(r.id)?.versions.at(-1);if(v&&!v.active)return [];const data=v?.data||{...r,repeat:'once'};return [{...r,...data,employee:staff.find(u=>u.id===data.user_id)?.name||null,repeat:data.repeat||'once',next_start:future.find(x=>x.id===r.id)?.start_day,next_end:future.find(x=>x.id===r.id)?.end_day}]})});
+ }
+ if((p==='/api/paid-days'||p==='/api/paid-days/edit')&&m==='POST'){
+  const now=local().day,current=hebrewPeriod(toHebrew(now).id),start=b.start_day,end=b.end_day,kind=b.kind,note=String(b.note||'').trim(),target=b.id||null,repeat=b.repeat||'once',editing=p.endsWith('/edit');
+  if(!validCivil(start)||!validCivil(end)||start>end||start<(editing?now:current.start)||Date.parse(end)-Date.parse(start)>366*86400000)return fail(editing?'Elige fechas desde hoy. Los días anteriores se conservan.':'Elige un rango válido dentro del mes actual o posterior.',400,'start_day');
+  if(!['Vacaciones','Festivo'].includes(kind)||!['once','annual'].includes(repeat)||note.length>150)return fail('Tipo, repetición o aclaración inválidos.');
+  if(target&&!await one(e,"SELECT id FROM staff WHERE id=? AND role='employee' AND active=1",target))return fail('Empleado inválido',400,'id');
+  const hs=toHebrew(start),he=toHebrew(end);if(repeat==='annual'&&leap(hs.year)&&hs.year===he.year&&hs.month===12&&he.month===13)return fail('Este rango cruza Adar I y Adar II. Regístralo solo esta vez y configura el próximo año por separado.',400,'repeat');
+  const id=editing?String(b.record_id||''):random(),old=editing?await one(e,'SELECT * FROM paid_days WHERE id=?',id):null;
+  if(editing&&!old)return fail('Programación no disponible',404);
+  const stored=editing?await one(e,'SELECT value FROM settings WHERE key=?','paid-repeat:'+id):null,previous=stored?JSON.parse(stored.value):old?{versions:[makePaidVersion({...old,repeat:'once'},old.start_day)]}:null;
+  if(previous&&!previous.versions.at(-1).active)return fail('La programación ya fue eliminada.',409);
+  const data={id,user_id:target,start_day:start,end_day:end,kind,note,repeat},metadata=previous?updatePaidVersions(previous,data,now):{versions:[makePaidVersion(data,start)]};
+  const format=day=>day.split('-').reverse().join('/'),n=await noticeStatements(e,a.id,editing?'Vacaciones o días pagados actualizados':kind==='Vacaciones'?'Vacaciones establecidas':'Días festivos establecidos',kind+': del '+format(start)+' al '+format(end)+'. '+(repeat==='annual'?'Se repite cada año según el calendario hebreo.':'Solo esta vez.'),target);
+  const statements=editing?[]:[q(e,'INSERT INTO paid_days VALUES(?,?,?,?,?,?)',id,target,start,end,kind,note)];
+  await e.DB.batch([...statements,q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','paid-repeat:'+id,JSON.stringify(metadata)),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),editing?'Editar días pagados':'Día pagado',target||'institución',JSON.stringify({id,start,end,kind,repeat})),...n.statements]);if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
  }
  if(p==='/api/calendar-policy'&&m==='GET'){
   const today=local().day,current=hebrewPeriod(toHebrew(today).id),policies=await policiesFor(e);
@@ -497,10 +511,12 @@ async function api(r,e,ctx){
   await e.DB.batch([q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','policy:'+next.start,JSON.stringify(value)),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Reglas del calendario',next.id,JSON.stringify(value))]);return json({ok:true});
  }
  if(p==='/api/paid-days/remove'&&m==='POST'){
-  const current=hebrewPeriod(toHebrew(local().day).id);
-  const target=await one(e,'SELECT * FROM paid_days WHERE id=?',String(b.id||''));
-  if(!target||target.start_day<current.start)return fail('No se modifican periodos anteriores',409);
-  await e.DB.batch([q(e,'DELETE FROM paid_days WHERE id=?',target.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Retirar día pagado',target.user_id||'institución',JSON.stringify({id:target.id,start:target.start_day,end:target.end_day,kind:target.kind}))]);return json({ok:true});
+  const now=local().day,id=String(b.id||''),old=await one(e,'SELECT * FROM paid_days WHERE id=?',id);if(!old)return fail('Programación no disponible',404);
+  const stored=await one(e,'SELECT value FROM settings WHERE key=?','paid-repeat:'+id),previous=stored?JSON.parse(stored.value):{versions:[makePaidVersion({...old,repeat:'once'},old.start_day)]};
+  const latest=previous.versions.at(-1);if(!latest.active)return fail('La programación ya fue eliminada.',409);
+  const data=latest.data;if(data.repeat!=='annual'&&data.start_day<hebrewPeriod(toHebrew(now).id).start)return fail('No se modifican periodos anteriores',409);
+  const metadata=updatePaidVersions(previous,null,now),n=await noticeStatements(e,a.id,'Programación cancelada',data.kind+' del '+data.start_day.split('-').reverse().join('/')+' al '+data.end_day.split('-').reverse().join('/')+': cancelada desde hoy. Los días anteriores se conservan.',data.user_id);
+  await e.DB.batch([q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','paid-repeat:'+id,JSON.stringify(metadata)),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Retirar día pagado',data.user_id||'institución',JSON.stringify({id})),...n.statements]);if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
  }
  if(((p==='/api/report'||p==='/api/export'||p==='/api/report-pdf')&&m==='GET')||(p==='/api/close'&&m==='POST')){
   const now=local(),period=resolvePeriod(p==='/api/close'?new URLSearchParams({period:String(b.period||'')}):u.searchParams,now.day);if(!period)return fail('Mes inválido');

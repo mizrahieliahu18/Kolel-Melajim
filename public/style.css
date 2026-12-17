@@ -303,3 +303,5 @@ button.recovery-link{display:block;background:transparent;color:#245a4d;text-dec
 
 .push-onboarding{display:flex;align-items:center;gap:16px;justify-content:space-between;background:#e5f0e9;border:1px solid #bdd5c5;border-left:4px solid #b39348;border-radius:18px;padding:18px;margin:0 0 20px}.push-onboarding h2{font-size:1.05rem;margin:0 0 6px}.push-onboarding p{font-size:.9rem;line-height:1.4;margin:0 0 4px}.push-onboarding small{display:block;color:#506c61}.push-onboarding button{flex-shrink:0}.push-onboarding button:disabled{opacity:1;background:#cbe2d3;color:#235344}#staffEditExtras{border-top:1px solid #dce8df;margin-top:18px;padding-top:18px}#staffEditExtras .line{margin:16px 0}
 @media(max-width:600px){.push-onboarding{align-items:stretch;flex-direction:column}.push-onboarding button{width:100%}}
+
+.repeat-badge{display:inline-block;background:#e5eee6;color:#225446;padding:5px 9px;border-radius:8px;font-weight:700;font-size:.85rem}.pending-pay-note{color:#805c14;background:#fff5da;border-radius:10px;padding:10px;font-size:.85rem}#cancelPaidEdit{margin-top:8px}
