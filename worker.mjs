@@ -1,5 +1,5 @@
 import {expandPaidDays,makePaidVersion,updatePaidVersions} from './paid-repeat.mjs';
-import {ensureNotifications,validSubscription,noticeStatements,deliverNotice} from './notifications.mjs';
+import {ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
 import {pdfReport} from './pdf-report.mjs';
 import {createHmac} from 'node:crypto';
 import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
@@ -276,6 +276,12 @@ async function api(r,e,ctx){
   await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
 
+ if(p==='/api/notification-preferences'&&m==='GET')return json({preferences:await notificationPreferences(e,a.id)});
+ if(p==='/api/notification-preferences'&&m==='POST'){
+  const previous=await notificationPreferences(e,a.id),next={...previous};
+  for(const key of Object.keys(notificationDefaults)){if(b[key]!==undefined){if(typeof b[key]!=='boolean')return fail('Preferencias inválidas.');next[key]=b[key]}}
+  await run(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','notification-prefs:'+a.id,JSON.stringify(next));return json({ok:true,preferences:next});
+ }
  if(p==='/api/notifications'&&m==='GET'){
   await ensureNotifications(e);const notices=a.role==='admin'?await all(e,'SELECT n.*,CASE WHEN r.user_id IS NULL THEN n.created_at ELSE r.read_at END read_at,(SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n LEFT JOIN notice_recipients r ON r.notice_id=n.id AND r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id);
   return json({notices,publicKey:e.VAPID_PUBLIC_KEY||''});
@@ -355,7 +361,7 @@ async function api(r,e,ctx){
   if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
   const record=await one(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,day);if(record?.status==='Puntual')return fail('Llegada puntual ya acreditada',409);
   if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe una incidencia para ese día',409);
-  const n=await noticeStatements(e,a.id,'Incidencia pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+'\nPendiente de revisión. No se descuenta mientras está pendiente.',null,'admin');
+  const n=await noticeStatements(e,a.id,'Incidencia pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+'\nPendiente de revisión. No se descuenta mientras está pendiente.',null,'admin','incidents');
   try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Incidencia presentada',a.id,day),...n.statements])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
   if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));
   return json({ok:true});
@@ -495,7 +501,7 @@ async function api(r,e,ctx){
   const stored=editing?await one(e,'SELECT value FROM settings WHERE key=?','paid-repeat:'+id):null,previous=stored?JSON.parse(stored.value):old?{versions:[makePaidVersion({...old,repeat:'once'},old.start_day)]}:null;
   if(previous&&!previous.versions.at(-1).active)return fail('La programación ya fue eliminada.',409);
   const data={id,user_id:target,start_day:start,end_day:end,kind,note,repeat},metadata=previous?updatePaidVersions(previous,data,now):{versions:[makePaidVersion(data,start)]};
-  const format=day=>day.split('-').reverse().join('/'),n=await noticeStatements(e,a.id,editing?'Vacaciones o días pagados actualizados':kind==='Vacaciones'?'Vacaciones establecidas':'Días festivos establecidos',kind+': del '+format(start)+' al '+format(end)+'. '+(repeat==='annual'?'Se repite cada año según el calendario hebreo.':'Solo esta vez.'),target);
+  const format=day=>day.split('-').reverse().join('/'),n=await noticeStatements(e,a.id,editing?'Vacaciones o días pagados actualizados':kind==='Vacaciones'?'Vacaciones establecidas':'Días festivos establecidos',kind+': del '+format(start)+' al '+format(end)+'. '+(repeat==='annual'?'Se repite cada año según el calendario hebreo.':'Solo esta vez.'),target,'employee','vacations');
   const statements=editing?[]:[q(e,'INSERT INTO paid_days VALUES(?,?,?,?,?,?)',id,target,start,end,kind,note)];
   await e.DB.batch([...statements,q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','paid-repeat:'+id,JSON.stringify(metadata)),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),editing?'Editar días pagados':'Día pagado',target||'institución',JSON.stringify({id,start,end,kind,repeat})),...n.statements]);if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
  }
@@ -515,7 +521,7 @@ async function api(r,e,ctx){
   const stored=await one(e,'SELECT value FROM settings WHERE key=?','paid-repeat:'+id),previous=stored?JSON.parse(stored.value):{versions:[makePaidVersion({...old,repeat:'once'},old.start_day)]};
   const latest=previous.versions.at(-1);if(!latest.active)return fail('La programación ya fue eliminada.',409);
   const data=latest.data;if(data.repeat!=='annual'&&data.start_day<hebrewPeriod(toHebrew(now).id).start)return fail('No se modifican periodos anteriores',409);
-  const metadata=updatePaidVersions(previous,null,now),n=await noticeStatements(e,a.id,'Programación cancelada',data.kind+' del '+data.start_day.split('-').reverse().join('/')+' al '+data.end_day.split('-').reverse().join('/')+': cancelada desde hoy. Los días anteriores se conservan.',data.user_id);
+  const metadata=updatePaidVersions(previous,null,now),n=await noticeStatements(e,a.id,'Programación cancelada',data.kind+' del '+data.start_day.split('-').reverse().join('/')+' al '+data.end_day.split('-').reverse().join('/')+': cancelada desde hoy. Los días anteriores se conservan.',data.user_id,'employee','vacations');
   await e.DB.batch([q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','paid-repeat:'+id,JSON.stringify(metadata)),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Retirar día pagado',data.user_id||'institución',JSON.stringify({id})),...n.statements]);if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
  }
  if(((p==='/api/report'||p==='/api/export'||p==='/api/report-pdf')&&m==='GET')||(p==='/api/close'&&m==='POST')){
@@ -551,4 +557,18 @@ async function api(r,e,ctx){
  }
  return fail('No encontrado',404);
 }
-export default {async fetch(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
+export async function remindArrivals(e){
+ const now=local(),minute=Number(now.time.slice(0,2))*60+Number(now.time.slice(3,5));await ensureNotifications(e);
+ const people=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history FROM staff WHERE role='employee' AND active=1 AND EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=staff.id)");
+ const policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),deliveries=[];
+ for(const user of people){
+  if(now.day<user.start_day||now.day<user.tracking_start||dayException(user,now.day,exceptions,policies)||(await notificationPreferences(e,user.id)).reminders===false)continue;
+  const schedule=workSchedule(user,now.day,schedules),entry=Number(schedule.entry.slice(0,2))*60+Number(schedule.entry.slice(3,5));
+  if(minute<entry||minute-entry>=15||await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',user.id,now.day))continue;
+  const id='arrival:'+user.id+':'+now.day;if(await one(e,'SELECT 1 FROM notices WHERE id=?',id))continue;
+  const notice=await noticeStatements(e,'system','Recuerda registrar tu llegada','Tu horario de estudio comienza a las '+schedule.entry+'. Registra tu llegada al estar en la institución.',user.id,'employee','reminders',id);
+  await e.DB.batch(notice.statements);deliveries.push(deliverNotice(e,id));
+ }
+ await Promise.allSettled(deliveries);
+}
+export default {scheduled(event,e,ctx){ctx.waitUntil(remindArrivals(e))},async fetch(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};

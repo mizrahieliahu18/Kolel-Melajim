@@ -1,0 +1,16 @@
+import vm from 'node:vm';import {readFileSync} from 'node:fs';import assert from 'node:assert/strict';
+const handlers={},shown=[],opened=[],posted=[];let requests=[],account={user:{id:'person'},today:'2026-12-17'},result={day:'2026-12-17',at:'09:00:00',status:'Puntual',proof:'Conexión autorizada'},httpStatus=200;
+const self={location:{origin:'https://test.example'},addEventListener:(type,fn)=>handlers[type]=fn,registration:{showNotification:async(title,data)=>shown.push({title,...data})}};
+const context={self,clients:{matchAll:async()=>[],openWindow:async url=>opened.push(url)},Notification:{maxActions:2},URL,fetch:async(url,options)=>{requests.push({url,options});if(url==='/api/me')return Response.json(account);if(url==='/api/checkin'){posted.push(options);return Response.json(result,{status:httpStatus})}throw Error(url)}};
+vm.runInNewContext(readFileSync('public/sw.js','utf8'),context);
+async function event(type,data){let promise;handlers[type]({...data,waitUntil:p=>promise=p});await promise}
+const payload={id:'arrival:person:2026-12-17',user:'person',day:'2026-12-17',title:'Recuerda registrar tu llegada',body:'Horario 09:00',category:'reminders'};
+await event('push',{data:{json:()=>payload}});assert.equal(shown.at(-1).actions[0].action,'checkin');
+const clickData=shown.at(-1).data;const click=()=>event('notificationclick',{action:'checkin',notification:{data:clickData,close(){}}});
+await click();assert.equal(posted.length,1);assert.equal(posted[0].method,'POST');assert.equal(posted[0].body,'{}');assert.equal(shown.at(-1).title,'Llegada registrada');assert.equal(opened.length,0);
+result={location_required:true,token:'test'};await click();assert.equal(opened.at(-1),'/?registro=1');assert.equal(posted.length,2);
+account={...account,user:{id:'other'}};await click();assert.equal(posted.length,2);
+account={user:{id:'person'},today:'2026-12-18'};await click();assert.equal(posted.length,2);
+account={user:{id:'person'},today:'2026-12-17'};result={error:'Fuera del perímetro'};httpStatus=403;await click();assert.equal(shown.at(-1).title,'No se registró la llegada');
+result={at:'09:30:00',status:'Retardo'};httpStatus=200;await click();assert.match(shown.at(-1).body,/motivo/);assert.equal(opened.at(-1),'/?registro=1');
+console.log('Registro desde notificación comprobado: acción explícita, servidor, misma cuenta/día, ubicación obligatoria y motivo al llegar tarde.');

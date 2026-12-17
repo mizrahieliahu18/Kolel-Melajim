@@ -305,3 +305,5 @@ button.recovery-link{display:block;background:transparent;color:#245a4d;text-dec
 @media(max-width:600px){.push-onboarding{align-items:stretch;flex-direction:column}.push-onboarding button{width:100%}}
 
 .repeat-badge{display:inline-block;background:#e5eee6;color:#225446;padding:5px 9px;border-radius:8px;font-weight:700;font-size:.85rem}.pending-pay-note{color:#805c14;background:#fff5da;border-radius:10px;padding:10px;font-size:.85rem}#cancelPaidEdit{margin-top:8px}
+
+.back-nav{max-width:1240px;padding:10px 22px 0;margin:auto}.back-nav button{display:inline-flex;gap:6px;align-items:center;padding:6px 10px;background:transparent;color:#28584c;font-size:.9rem;box-shadow:none}.back-nav svg{width:20px;height:20px}.back-nav button:disabled{opacity:.4}.notification-toggle{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:18px;border-bottom:1px solid #dfe8e2;padding:18px 0}.notification-toggle input{width:22px;height:22px;accent-color:#247058;flex-shrink:0}#enablePushSettings{margin-top:18px}.quick-check-card{max-width:600px}

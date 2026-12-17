@@ -8,5 +8,26 @@ self.addEventListener('fetch',event=>{
  event.respondWith(fetch(event.request,{cache:'no-store'}).catch(()=>caches.match('/offline.html')));
 });
 
-self.addEventListener('push',event=>{event.waitUntil((async()=>{let n;try{n=event.data.json()}catch{n={title:'Kolel Melajim',body:'Tienes un nuevo aviso.'}}let current;try{const r=await fetch('/api/me',{cache:'no-store'});if(r.ok)current=(await r.json()).user.id}catch{}const matching=current===n.user;await self.registration.showNotification(matching?n.title:'Kolel Melajim',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:'/icon-192.png?v=logo2',badge:'/icon-192.png?v=logo2',tag:'notice-'+n.id,data:{url:'/'}})})())});
-self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil((async()=>{const windows=await clients.matchAll({type:'window',includeUncontrolled:true});const w=windows.find(c=>new URL(c.url).origin===self.location.origin);if(w){await w.focus();w.postMessage({type:'OPEN_NOTICES'})}else await clients.openWindow('/?avisos=1')})())});
+async function currentAccount(){try{const response=await fetch('/api/me',{cache:'no-store',credentials:'same-origin'});return response.ok?await response.json():null}catch{return null}}
+async function openDestination(url){const windows=await clients.matchAll({type:'window',includeUncontrolled:true}),windowClient=windows.find(c=>new URL(c.url).origin===self.location.origin);if(windowClient){await windowClient.focus();windowClient.postMessage({type:url.includes('registro')?'OPEN_CHECKIN':'OPEN_NOTICES'})}else await clients.openWindow(url)}
+const notificationIcon='/icon-192.png?v=logo2';
+self.addEventListener('push',event=>{event.waitUntil((async()=>{
+ let n={};try{n=event.data.json()||{}}catch{}
+ const me=await currentAccount(),matching=me?.user?.id===n.user,url=n.category==='reminders'?'/?registro=1':'/?avisos=1';
+ const actions=matching&&n.category==='reminders'&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrar llegada'}]:[];
+ await self.registration.showNotification(matching?n.title:'Kolel Melajim',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:'notice-'+n.id,actions,data:{url,user:n.user,day:n.day,category:n.category}});
+})())});
+self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil((async()=>{
+ const data=event.notification.data||{},url=data.category==='reminders'?'/?registro=1':'/?avisos=1';
+ if(event.action==='checkin'&&data.category==='reminders'){
+  const me=await currentAccount();if(!me||me.user.id!==data.user||me.today!==data.day){await openDestination('/?registro=1');return}
+  if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
+  try{
+   const response=await fetch('/api/checkin',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}),result=await response.json();
+   if(response.ok&&result.location_required){await openDestination('/?registro=1');return}
+   if(response.ok){await self.registration.showNotification('Llegada registrada',{body:'Hora: '+result.at+' · '+result.status+(result.status==='Retardo'?'. Abre la app para explicar el motivo.':''),icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders',user:me.user.id,day:me.today}});if(result.status==='Retardo')await openDestination('/?registro=1');return}
+   await self.registration.showNotification('No se registró la llegada',{body:result.error||'Abre la app para completar la verificación.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return;
+  }catch{await self.registration.showNotification('Sin conexión',{body:'No se confirmó tu llegada. Abre la app y vuelve a intentarlo.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
+ }
+ await openDestination(url);
+})())});

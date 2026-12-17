@@ -13,3 +13,6 @@ run_worker_first = true
 binding = "DB"
 database_name = "puntual"
 database_id = "1a711ce1-9750-4643-a645-81d0a7d6221b"
+
+[triggers]
+crons = ["* * * * *"]
