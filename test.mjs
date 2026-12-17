@@ -203,6 +203,19 @@ assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,
 expect(await call('incidents',{cookie:lateCookie,data:{day:lateResult.day,reason:'El transporte tuvo una demora.'}}),200);
 assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,false);
 assert.equal(db.prepare('SELECT at FROM attendance WHERE user_id=? AND day=?').get(lateUser.id,lateResult.day).at,lateResult.at);
+
+// Recovery requires both owner phrase and a fresh second factor, and preserves institutional records.
+const beforeRecovery={staff:db.prepare('SELECT COUNT(*) n FROM staff').get().n,attendance:db.prepare('SELECT COUNT(*) n FROM attendance').get().n,rates:db.prepare('SELECT COUNT(*) n FROM pay_rates').get().n};
+expect(await call('recover-admin',{data:{secret:'wrong',password:'newAdminPass123!',code:'000000'}}),403);
+expect(await call('recover-admin',{data:{secret:env.SETUP_SECRET,password:'short',code:'000000'}}),400);
+expect(await call('recover-admin',{data:{secret:env.SETUP_SECRET,password:'newAdminPass123!',code:'badcode'}}),403);
+let recoveredAdmin;
+try{freeze(RealDate.now()+60000);const code=await totp(env.ADMIN_TOTP_SECRET,Math.floor(Date.now()/30000));const recovery=await call('recover-admin',{data:{secret:env.SETUP_SECRET,password:'newAdminPass123!',code}});expect(recovery,200);recoveredAdmin=recovery.r.headers.get('set-cookie').split(';')[0]}finally{globalThis.Date=RealDate}
+expect(await call('report',{cookie:admin}),401);
+expect(await call('report',{cookie:recoveredAdmin}),200);
+expect(await call('login',{data:{username:'admin',password:'adminPassword123!',code:'000000'}}),401);
+assert.deepEqual({staff:db.prepare('SELECT COUNT(*) n FROM staff').get().n,attendance:db.prepare('SELECT COUNT(*) n FROM attendance').get().n,rates:db.prepare('SELECT COUNT(*) n FROM pay_rates').get().n},beforeRecovery);
+assert.ok(!JSON.stringify(db.prepare("SELECT * FROM audit WHERE action='Recuperación de acceso'").all()).includes('newAdminPass123!'));
 const newSecret=base32(crypto.getRandomValues(new Uint8Array(20)));env.ADMIN_TOTP_SECRET=newSecret;
 expect(await call('report',{cookie:admin}),401);
 console.log(checks+' verificaciones HTTP aprobadas + aserciones de seguridad, integridad, mes y privacidad');

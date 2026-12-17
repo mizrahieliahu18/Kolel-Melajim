@@ -208,6 +208,18 @@ async function api(r,e,ctx){
    return createSession(e,user);
   }
  }
+ if(p==='/api/recover-admin'&&m==='POST'){
+  const ipKey=await hmac(e.CODE_SECRET,'recover-ip:'+ip(r));
+  if(!await throttle(e,'recover:'+ipKey,5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('La frase privada de activación no es correcta.',403,'secret');
+  if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Escribe una contraseña de 8 a 128 caracteres.',400,'password');
+  const admin=await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1");
+  if(!admin)return fail('No hay un administrador activo que recuperar.',409);
+  if(!await verifyAdminCode(e,b.code))return fail('Código del autenticador incorrecto, vencido o ya usado. Espera el siguiente código.',403,'code');
+  const hash=await password(e,b.password),accountKey='login-account:'+await hmac(e.CODE_SECRET,'rate-user:admin'),loginIpKey='login-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+ip(r));
+  await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=?',admin.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con frase privada y autenticador')]);
+  return createSession(e,{...admin,password:hash});
+ }
  if(p==='/api/login'&&m==='POST'){
   const name=typeof b.username==='string'?b.username.trim().replace(/ +/g,' ').toLowerCase():'',pass=b.password;
   if(!/^[a-z0-9._ -]{3,40}$/.test(name)||typeof pass!=='string'||pass.length>128)return fail('Usuario o contraseña incorrectos',401);

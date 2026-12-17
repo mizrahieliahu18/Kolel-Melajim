@@ -1,12 +1,22 @@
+
+const dialogStack=[];
+window.addEventListener('popstate',()=>{while(dialogStack.length&&dialogStack.at(-1).dataset.navigationId!==history.state?.appDialog){const dialog=dialogStack.pop();if(dialog.open)dialog.close()}});
+function showAppDialog(dialog){
+ const id=crypto.randomUUID();dialog.dataset.navigationId=id;
+ const close=document.createElement('button');close.type='button';close.className='dialog-close';close.setAttribute('aria-label','Cerrar ventana');close.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';close.onclick=()=>dialog.close();dialog.prepend(close);
+ dialogStack.push(dialog);history.pushState({...history.state,appDialog:id},'',location.href);
+ dialog.addEventListener('close',()=>{const index=dialogStack.indexOf(dialog);if(index>=0)dialogStack.splice(index,1);if(history.state?.appDialog===id)history.back()},{once:true});dialog.showModal();
+}
+
 let feedbackId=0;
 function popupMessage(message,ok=false){
- document.querySelector('#feedbackDialog')?.remove();
+ const existing=document.querySelector('#feedbackDialog');if(existing?.open){existing.querySelector('#feedbackTitle').textContent=ok?'Listo':'No se pudo completar';existing.querySelector('#feedbackBody').textContent=message;return}
  const dialog=document.createElement('dialog');dialog.id='feedbackDialog';dialog.className='feedback-dialog';
  const title=document.createElement('h2');title.id='feedbackTitle';title.textContent=ok?'Listo':'No se pudo completar';
  const body=document.createElement('p');body.id='feedbackBody';body.textContent=message;
  const button=document.createElement('button');button.type='button';button.textContent='Entendido';
  dialog.setAttribute('aria-labelledby',title.id);dialog.setAttribute('aria-describedby',body.id);dialog.append(title,body,button);document.body.append(dialog);
- const previous=document.activeElement;button.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus()},{once:true});dialog.showModal();button.focus();
+ const previous=document.activeElement;button.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus()},{once:true});showAppDialog(dialog);button.focus();
 }
 function clearFieldError(input){const id=input.dataset.errorId;if(id){document.getElementById(id)?.remove();const refs=(input.getAttribute('aria-describedby')||'').split(' ').filter(v=>v&&v!==id);if(refs.length)input.setAttribute('aria-describedby',refs.join(' '));else input.removeAttribute('aria-describedby');delete input.dataset.errorId}input.removeAttribute('aria-invalid')}
 function fieldError(input,message){if(!input)return;clearFieldError(input);const error=document.createElement('small');error.id='fieldError'+(++feedbackId);error.className='field-error';error.setAttribute('aria-live','polite');error.textContent=message;input.dataset.errorId=error.id;input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',((input.getAttribute('aria-describedby')||'')+' '+error.id).trim());const anchor=input.closest('.password-control')||input;anchor.after(error)}

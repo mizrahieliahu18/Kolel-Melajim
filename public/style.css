@@ -295,3 +295,8 @@ button.header-icon{display:inline-flex;align-items:center;justify-content:center
 .header-icon svg{width:23px;height:23px;display:block}.unread-dot{position:absolute;right:5px;top:5px;width:9px;height:9px;border-radius:50%;background:#c29439;border:2px solid white}
 .notice-item{border-bottom:1px solid #dde7e2;padding:18px 0}.notice-item:last-child{border:0}.notice-item h3{margin:8px 0}.notice-item p{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;line-height:1.6}.notice-item small{color:#637772}.notification-actions{padding:16px;background:#eef5f0;border-radius:16px;margin-bottom:12px;display:flex;flex-wrap:wrap;gap:10px}.notification-actions p{width:100%;margin:0}#lateReasonForm button{margin-top:16px}#laterReason{margin-top:12px}
 @media(max-width:440px){.head-inner{gap:8px}.header .brand-text strong{font-size:16px}.header .brand-text small{font-size:12px}.header #top .line{gap:5px}.header #logout{padding:10px;font-size:13px}.header .mark{width:45px;height:45px;flex-shrink:0}button.header-icon{width:36px;height:38px;min-width:36px;padding:8px}}
+
+.feedback-dialog{position:fixed;padding-top:58px}.feedback-dialog h2{padding-right:10px}
+button.dialog-close{position:absolute;top:12px;right:12px;display:flex;align-items:center;justify-content:center;width:36px;height:36px;min-width:36px;min-height:36px;padding:8px;border-radius:50%;background:#edf4ef;color:#244e44;margin:0;box-shadow:none}
+.dialog-close svg{width:20px;height:20px;display:block}.dialog-close:focus-visible{outline:3px solid #bd963c;outline-offset:2px}
+button.recovery-link{display:block;background:transparent;color:#245a4d;text-decoration:underline;text-underline-offset:4px;font-size:0.9rem;padding:14px 0;margin-top:6px;box-shadow:none}
