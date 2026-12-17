@@ -69,3 +69,5 @@ jobs:
 # Ajustes unificados, switches verificados y segundo aviso antes del límite.
 
 # Solicitud de permiso desde el toque y asistencia si el navegador no responde.
+
+# Preguntar el motivo solo al registrar tarde; retomarlo desde el historial.

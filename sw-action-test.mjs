@@ -12,5 +12,5 @@ result={location_required:true,token:'test'};await click();assert.equal(opened.a
 account={...account,user:{id:'other'}};await click();assert.equal(posted.length,2);
 account={user:{id:'person'},today:'2026-12-18'};await click();assert.equal(posted.length,2);
 account={user:{id:'person'},today:'2026-12-17'};result={error:'Fuera del perímetro'};httpStatus=403;await click();assert.equal(shown.at(-1).title,'No se registró la llegada');
-result={at:'09:30:00',status:'Retardo'};httpStatus=200;await click();assert.match(shown.at(-1).body,/motivo/);assert.equal(opened.at(-1),'/?registro=1');
+result={at:'09:30:00',status:'Retardo'};httpStatus=200;await click();assert.match(shown.at(-1).body,/motivo/);assert.equal(opened.at(-1),'/?registro=1&demora=1');
 console.log('Registro desde notificación comprobado: acción explícita, servidor, misma cuenta/día, ubicación obligatoria y motivo al llegar tarde.');
