@@ -224,6 +224,10 @@ const testDevice={endpoint:'https://fcm.googleapis.com/fcm/send/test-switch',key
 expect(await call('push/subscribe',{cookie:fullCookie,data:{subscription:testDevice}}),200);
 assert.equal(expect(await call('push/status',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200).subscribed,true);
 assert.equal(expect(await call('push/status',{cookie:pdfEmployee,data:{endpoint:testDevice.endpoint}}),200).subscribed,false);
+// A self-test never sends to another account, reports provider rejection, and is rate limited.
+expect(await call('push/test',{data:{endpoint:testDevice.endpoint}}),401);
+expect(await call('push/test',{cookie:pdfEmployee,data:{endpoint:testDevice.endpoint}}),400);
+const priorFetch=globalThis.fetch;try{let sent=0;globalThis.fetch=async(url,request)=>{sent++;assert.equal(url,testDevice.endpoint);assert.match(request.headers.Authorization,/^vapid /);return new Response('',{status:403})};const probe=expect(await call('push/test',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200);assert.equal(probe.accepted,false);assert.equal(probe.code,'authorization');assert.equal(probe.status,403);assert.equal(sent,1);expect(await call('push/test',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),429);const testUser=db.prepare('SELECT user_id FROM push_subscriptions WHERE endpoint=?').get(testDevice.endpoint).user_id;db.prepare('DELETE FROM settings WHERE key=?').run('push-test:'+testUser);globalThis.fetch=async()=>new Response('',{status:201});const success=expect(await call('push/test',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200);assert.equal(success.accepted,true);assert.ok(success.id)}finally{globalThis.fetch=priorFetch}
 expect(await call('push/unsubscribe',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200);
 assert.equal(expect(await call('push/status',{cookie:fullCookie,data:{endpoint:testDevice.endpoint}}),200).subscribed,false);
 // Recovery requires both owner phrase and a fresh second factor, and preserves institutional records.

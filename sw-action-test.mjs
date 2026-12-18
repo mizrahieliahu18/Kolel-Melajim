@@ -1,7 +1,7 @@
 import vm from 'node:vm';import {readFileSync} from 'node:fs';import assert from 'node:assert/strict';
 const handlers={},shown=[],opened=[],posted=[];let requests=[],account={user:{id:'person'},today:'2026-12-17'},result={day:'2026-12-17',at:'09:00:00',status:'Puntual',proof:'Conexión autorizada'},httpStatus=200;
 const self={location:{origin:'https://test.example'},addEventListener:(type,fn)=>handlers[type]=fn,registration:{showNotification:async(title,data)=>shown.push({title,...data})}};
-const context={self,clients:{matchAll:async()=>[],openWindow:async url=>opened.push(url)},Notification:{maxActions:2},URL,fetch:async(url,options)=>{requests.push({url,options});if(url==='/api/me')return Response.json(account);if(url==='/api/checkin'){posted.push(options);return Response.json(result,{status:httpStatus})}throw Error(url)}};
+const context={AbortSignal,self,clients:{matchAll:async()=>[],openWindow:async url=>opened.push(url)},Notification:{maxActions:2},URL,fetch:async(url,options)=>{requests.push({url,options});if(url==='/api/me')return Response.json(account);if(url==='/api/checkin'){posted.push(options);return Response.json(result,{status:httpStatus})}throw Error(url)}};
 vm.runInNewContext(readFileSync('public/sw.js','utf8'),context);
 async function event(type,data){let promise;handlers[type]({...data,waitUntil:p=>promise=p});await promise}
 const payload={id:'arrival:person:2026-12-17',user:'person',day:'2026-12-17',title:'Recuerda registrar tu llegada',body:'Horario 09:00',category:'reminders'};
@@ -14,3 +14,5 @@ account={user:{id:'person'},today:'2026-12-18'};await click();assert.equal(poste
 account={user:{id:'person'},today:'2026-12-17'};result={error:'Fuera del perímetro'};httpStatus=403;await click();assert.equal(shown.at(-1).title,'No se registró la llegada');
 result={at:'09:30:00',status:'Retardo'};httpStatus=200;await click();assert.match(shown.at(-1).body,/motivo/);assert.equal(opened.at(-1),'/?registro=1&demora=1');
 console.log('Registro desde notificación comprobado: acción explícita, servidor, misma cuenta/día, ubicación obligatoria y motivo al llegar tarde.');
+
+const receipts=[];context.clients.matchAll=async()=>[{postMessage:message=>receipts.push(message)}];const oldFetch=context.fetch;context.fetch=async()=>{throw Error('Sin conexión de consulta')};const before=requests.length;await event('push',{data:{json:()=>({test:true,id:'probe'})}});assert.equal(shown.at(-1).title,'Prueba de notificaciones');assert.equal(receipts.at(-1).id,'probe');assert.equal(requests.length,before);await event('push',{data:{json:()=>payload}});assert.equal(shown.at(-1).title,'Kolel Melajim');context.fetch=oldFetch;

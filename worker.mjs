@@ -1,5 +1,5 @@
 import {expandPaidDays,makePaidVersion,updatePaidVersions} from './paid-repeat.mjs';
-import {ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
+import {sendDevicePush,ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
 import {pdfReport} from './pdf-report.mjs';
 import {createHmac} from 'node:crypto';
 import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
@@ -295,6 +295,17 @@ async function api(r,e,ctx){
   if(!body||body.length>1000)return fail('Escribe un aviso de hasta 1000 caracteres.',400,'body');
   const n=await noticeStatements(e,a.id,title,body);await e.DB.batch([...n.statements,q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Aviso a abrejim',n.id,title)]);
   if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));return json({ok:true});
+ }
+ if(p==='/api/push/test'&&m==='POST'){
+  await ensureNotifications(e);const endpoint=typeof b.endpoint==='string'?b.endpoint:'';
+  const saved=await one(e,'SELECT subscription FROM push_subscriptions WHERE endpoint=? AND user_id=?',endpoint,a.id);
+  if(!saved)return fail('Este teléfono no está vinculado a tu cuenta. Apaga y vuelve a encender las notificaciones.',400);
+  const key='push-test:'+a.id,previous=await one(e,'SELECT value FROM settings WHERE key=?',key);
+  if(previous&&Date.now()-Number(previous.value)<15000)return fail('Espera unos segundos antes de repetir la prueba.',429);
+  await run(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,String(Date.now()));
+  const id=random(),result=await sendDevicePush(e,JSON.parse(saved.subscription),{id,test:true,title:'Prueba de notificaciones',body:'Kolel Melajim: este teléfono recibió la prueba.',user:a.id,category:'test'});
+  if(result.code==='expired')await run(e,'DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?',endpoint,a.id);
+  return json({...result,id});
  }
  if(p==='/api/push/status'&&m==='POST'){
   await ensureNotifications(e);const endpoint=typeof b.endpoint==='string'?b.endpoint:'';

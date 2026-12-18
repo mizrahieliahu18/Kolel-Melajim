@@ -1,0 +1,10 @@
+import vm from 'node:vm';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
+const app=readFileSync('public/app.js','utf8'),source=app.slice(app.indexOf('function pushKeyMatches'),app.indexOf('async function enableNotifications'));
+const button={disabled:false},output={textContent:''};let listener,result={accepted:false,code:'authorization',status:403},calls=0,sub={endpoint:'https://fcm.googleapis.com/fcm/send/test',options:{applicationServerKey:new Uint8Array([1,2]).buffer}},confirmed=false;
+const context={document:{querySelector:id=>id==='#testDevicePush'?button:output},Notification:{permission:'granted'},notificationData:{publicKey:'AQI'},asBase64:buffer=>Buffer.from(buffer).toString('base64url'),requirePushSupport(){},activePushRegistration:async()=>({pushManager:{getSubscription:async()=>sub}}),navigator:{serviceWorker:{addEventListener:(name,fn)=>listener=fn,removeEventListener:()=>listener=null}},pushApi:async()=>{calls++;if(confirmed)listener({data:{type:'PUSH_TEST_RECEIVED',id:'test'}});return {...result,id:'test'}},setInterval,clearInterval,Date};
+vm.createContext(context);vm.runInContext(source,context);
+await context.testDevicePush();assert.match(output.textContent,/autorización.*servidor/);assert.equal(button.disabled,false);assert.equal(listener,null);
+result={accepted:true};confirmed=true;await context.testDevicePush();assert.match(output.textContent,/teléfono recibió/);
+sub.options.applicationServerKey=new Uint8Array([3,4]).buffer;let before=calls;await context.testDevicePush();assert.match(output.textContent,/desactualizada/);assert.equal(calls,before);
+context.Notification.permission='denied';await context.testDevicePush();assert.match(output.textContent,/no ha concedido/);assert.equal(calls,before);
+console.log('Prueba de entrega: recepción confirmada, rechazo del servidor, clave desactualizada y permiso denegado.');

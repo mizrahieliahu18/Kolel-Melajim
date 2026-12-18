@@ -75,3 +75,5 @@ jobs:
 # Ajustes de huella, iconos consistentes y navegación estable sin listas ocultas precargadas.
 
 # Atrás restaura la vista previa y sus controles sin consultas de navegación.
+
+# Prueba de Web Push con confirmación del dispositivo y detección de claves antiguas.

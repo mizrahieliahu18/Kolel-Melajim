@@ -8,11 +8,12 @@ self.addEventListener('fetch',event=>{
  event.respondWith(fetch(event.request,{cache:'no-store'}).catch(()=>caches.match('/offline.html')));
 });
 
-async function currentAccount(){try{const response=await fetch('/api/me',{cache:'no-store',credentials:'same-origin'});return response.ok?await response.json():null}catch{return null}}
+async function currentAccount(){try{const response=await fetch('/api/me',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(5000)});return response.ok?await response.json():null}catch{return null}}
 async function openDestination(url){const windows=await clients.matchAll({type:'window',includeUncontrolled:true}),windowClient=windows.find(c=>new URL(c.url).origin===self.location.origin);if(windowClient){await windowClient.focus();windowClient.postMessage({type:url.includes('registro')?'OPEN_CHECKIN':'OPEN_NOTICES',askLateReason:new URL(url,self.location.origin).searchParams.has('demora')})}else await clients.openWindow(url)}
 const notificationIcon='/icon-192.png?v=logo2';
 self.addEventListener('push',event=>{event.waitUntil((async()=>{
  let n={};try{n=event.data.json()||{}}catch{}
+ if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Kolel Melajim: este teléfono recibió la prueba.',icon:notificationIcon,tag:'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
  const me=await currentAccount(),matching=me?.user?.id===n.user,url=['reminders','deadline'].includes(n.category)?'/?registro=1':'/?avisos=1';
  const actions=matching&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrar llegada'}]:[];
  await self.registration.showNotification(matching?n.title:'Kolel Melajim',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:'notice-'+n.id,actions,data:{url,user:n.user,day:n.day,category:n.category}});
