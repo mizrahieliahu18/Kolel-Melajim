@@ -21,7 +21,7 @@ try{
  const before=await report(users[0].id);assert.equal(before.discountCents,40000);
  await call('incidents',{day:'2026-12-17',reason:'Consulta médica programada.'},users[0].cookie);
  const held=await report(users[0].id);assert.equal(held.discountCents,0);assert.equal(held.pendingIncidents,1);
- const incoming=(await call('notifications',undefined,admin)).notices.find(n=>n.title==='Incidencia pendiente');assert.ok(incoming.body.includes('alpha'));assert.equal(incoming.read_at,null);
+ const incoming=(await call('notifications',undefined,admin)).notices.find(n=>n.title==='Onasim pendiente');assert.ok(incoming.body.includes('alpha'));assert.equal(incoming.read_at,null);
  assert.ok(!(await call('notifications',undefined,users[1].cookie)).notices.some(n=>n.id===incoming.id));
  await call('incidents/review',{id:users[0].id,day:'2026-12-17',status:'Rechazada'},admin);assert.equal((await report(users[0].id)).discountCents,40000);
  await call('incidents',{day:'2026-12-17',reason:'Permiso autorizado previamente.'},users[1].cookie);await call('incidents/review',{id:users[1].id,day:'2026-12-17',status:'Aceptada'},admin);assert.equal((await report(users[1].id)).discountCents,0);

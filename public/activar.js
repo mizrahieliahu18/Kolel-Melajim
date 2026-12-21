@@ -16,7 +16,7 @@ function popupMessage(message,ok=false){
  const body=document.createElement('p');body.id='feedbackBody';body.textContent=message;
  const button=document.createElement('button');button.type='button';button.textContent='Entendido';
  dialog.setAttribute('aria-labelledby',title.id);dialog.setAttribute('aria-describedby',body.id);dialog.append(title,body,button);document.body.append(dialog);
- const previous=document.activeElement;button.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus()},{once:true});showAppDialog(dialog);button.focus();
+ const previous=document.activeElement;button.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{dialog.remove();if(previous?.isConnected)previous.focus({preventScroll:true})},{once:true});showAppDialog(dialog);button.focus({preventScroll:true});
 }
 function clearFieldError(input){const id=input.dataset.errorId;if(id){document.getElementById(id)?.remove();const refs=(input.getAttribute('aria-describedby')||'').split(' ').filter(v=>v&&v!==id);if(refs.length)input.setAttribute('aria-describedby',refs.join(' '));else input.removeAttribute('aria-describedby');delete input.dataset.errorId}input.removeAttribute('aria-invalid')}
 function fieldError(input,message){if(!input)return;clearFieldError(input);const error=document.createElement('small');error.id='fieldError'+(++feedbackId);error.className='field-error';error.setAttribute('aria-live','polite');error.textContent=message;input.dataset.errorId=error.id;input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',((input.getAttribute('aria-describedby')||'')+' '+error.id).trim());const anchor=input.closest('.password-control')||input;anchor.after(error)}
@@ -43,7 +43,7 @@ function validateForm(form){
  for(const input of form.querySelectorAll('input,select,textarea')){clearFieldError(input);const problem=fieldProblem(input);if(problem){fieldError(input,problem);first ||= input}}
  const confirmation=form.elements.namedItem('confirm'),password=form.elements.namedItem('next')||form.elements.namedItem('password');
  if(confirmation&&password&&confirmation.value!==password.value){fieldError(confirmation,'Las contraseñas no coinciden.');first ||= confirmation}
- if(first){first.focus();first.scrollIntoView({block:'center',behavior:'smooth'});return false}return true;
+ if(first){first.focus({preventScroll:true});first.scrollIntoView({block:'nearest',behavior:'auto'});return false}return true;
 }
 function formFailure(form,error){
  const message=error.message||'No se pudo completar. Intenta nuevamente.';let name=error.field;
@@ -54,7 +54,7 @@ function formFailure(form,error){
  if(!name&&/contraseña/i.test(message)&&['passkeyForm','removePasskey'].includes(form.id))name='password';
  if(!name&&/frase de activación/i.test(message))name='secret';
  const input=name&&form.elements.namedItem(name);
- if(input){fieldError(input,message);input.focus();input.scrollIntoView({block:'center',behavior:'smooth'})}else popupMessage(message);
+ if(input){fieldError(input,message);input.focus({preventScroll:true});input.scrollIntoView({block:'nearest',behavior:'auto'})}else popupMessage(message);
 }
 function prepareFeedbackForms(root){root.querySelectorAll('form').forEach(form=>{form.noValidate=true});}
 document.addEventListener('input',e=>{if(e.target.matches('input,select,textarea')){clearFieldError(e.target);if(e.target.name==='password'||e.target.name==='next'){const c=e.target.form?.elements.namedItem('confirm');if(c)clearFieldError(c)}}});
@@ -63,10 +63,10 @@ document.addEventListener('focusout',e=>{const input=e.target;if(!input.matches(
 prepareFeedbackForms(document);
 const unlock=document.querySelector('#unlock'),activate=document.querySelector('#activate'),status=document.querySelector('#status');let activationSecret='';
 async function send(path,data){const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});const j=await r.json();if(!r.ok){const error=Error(j.error||'No se pudo completar');error.field=j.field;throw error}return j}
-unlock.onsubmit=async e=>{e.preventDefault();if(!validateForm(e.target))return;const btn=unlock.querySelector('button:not(.password-eye)');btn.disabled=true;try{activationSecret=unlock.elements.secret.value;const result=await send('setup-info',{secret:activationSecret});document.querySelector('#totpKey').value=result.key;unlock.reset();unlock.hidden=true;activate.hidden=false;status.textContent=''}catch(err){formFailure(e.target,err)}finally{btn.disabled=false}};
-activate.onsubmit=async e=>{e.preventDefault();if(!validateForm(e.target))return;const btn=activate.querySelector('button:not(.password-eye)');btn.disabled=true;try{if(activate.elements.password.value!==activate.elements.confirm.value)throw Error('Las contraseñas no coinciden');await send('activate',{secret:activationSecret,code:activate.elements.code.value,password:activate.elements.password.value});activationSecret='';activate.reset();document.querySelector('#totpKey').value='';location.replace('/')}catch(err){formFailure(e.target,err)}finally{btn.disabled=false}};
+unlock.onsubmit=async e=>{e.preventDefault();if(!validateForm(e.target))return;const btn=unlock.querySelector('button:not(.password-eye)');btn.disabled=true;btn.setAttribute('aria-busy','true');try{activationSecret=unlock.elements.secret.value;const result=await send('setup-info',{secret:activationSecret});document.querySelector('#totpKey').value=result.key;unlock.reset();unlock.hidden=true;activate.hidden=false;status.textContent=''}catch(err){formFailure(e.target,err)}finally{btn.disabled=false;btn.removeAttribute('aria-busy')}};
+activate.onsubmit=async e=>{e.preventDefault();if(!validateForm(e.target))return;const btn=activate.querySelector('button:not(.password-eye)');btn.disabled=true;btn.setAttribute('aria-busy','true');try{if(activate.elements.password.value!==activate.elements.confirm.value)throw Error('Las contraseñas no coinciden');await send('activate',{secret:activationSecret,code:activate.elements.code.value,password:activate.elements.password.value});activationSecret='';activate.reset();document.querySelector('#totpKey').value='';location.replace('/')}catch(err){formFailure(e.target,err)}finally{btn.disabled=false;btn.removeAttribute('aria-busy')}};
 
 const eyeIcon=hidden=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'+(hidden?'<path d="m3 3 18 18"/>':'')+'</svg>';
-function passwordEyes(){document.querySelectorAll('input[type=password]').forEach(input=>{if(input.dataset.hasEye)return;input.dataset.hasEye='true';const wrap=document.createElement('span');wrap.className='password-control';input.replaceWith(wrap);wrap.append(input);const b=document.createElement('button');b.type='button';b.className='password-eye';b.setAttribute('aria-label','Mostrar contraseña');b.innerHTML=eyeIcon(true);b.onclick=()=>{const show=input.type==='password';input.type=show?'text':'password';b.setAttribute('aria-label',show?'Ocultar contraseña':'Mostrar contraseña');b.innerHTML=eyeIcon(!show)};wrap.append(b)})}
+function passwordEyes(){document.querySelectorAll('input[type=password]').forEach(input=>{if(input.dataset.hasEye)return;input.dataset.hasEye='true';const wrap=document.createElement('span');wrap.className='password-control';input.replaceWith(wrap);wrap.append(input);const b=document.createElement('button');b.type='button';b.className='password-eye';b.setAttribute('aria-label','Mostrar contraseña');b.setAttribute('aria-pressed','false');b.innerHTML=eyeIcon(true);b.onclick=()=>{const show=input.type==='password';input.type=show?'text':'password';b.setAttribute('aria-label',show?'Ocultar contraseña':'Mostrar contraseña');b.setAttribute('aria-pressed',String(show));b.innerHTML=eyeIcon(!show)};wrap.append(b)})}
 
 passwordEyes();

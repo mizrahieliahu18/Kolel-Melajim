@@ -144,6 +144,22 @@ expect(await call('passkey/login-verify',{data:{id:rejectPk.id,response:assertio
 expect(await call('passkey/remove',{cookie:employee,data:{password:'employeePassword1!'}}),200);expect(await call('me',{cookie:pkCookie}),401);
 rejectPk=expect(await call('passkey/login-options',{data:{}}),200);
 expect(await call('passkey/login-verify',{data:{id:rejectPk.id,response:assertion(rejectPk.options,2)}}),401);
+// Administrator biometrics: real signed WebAuthn proof, ownership, UV and revocation.
+expect(await call('passkey/register-options',{cookie:admin,data:{password:'wrong'}}),401);
+const adminReg=expect(await call('passkey/register-options',{cookie:admin,data:{password:'adminPassword123!'}}),200);
+expect(await call('passkey/register-verify',{cookie:sara,data:{id:adminReg.id,response:registration(adminReg.options)}}),403);
+expect(await call('passkey/register-verify',{cookie:admin,data:{id:adminReg.id,response:registration(adminReg.options)}}),200);
+assert.equal(expect(await call('passkey/status',{cookie:admin}),200).registered,true);
+function adminAssertion(options,counter,flags=5){const proof=assertion(options,counter,flags);proof.response.userHandle=Buffer.from('admin').toString('base64url');return proof}
+let adminLogin=expect(await call('passkey/login-options',{data:{}}),200);
+expect(await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1,1)}}),401);
+adminLogin=expect(await call('passkey/login-options',{data:{}}),200);
+const unlockedAdmin=await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1)}});assert.equal(expect(unlockedAdmin,200).user.role,'admin');
+const adminPkCookie=unlockedAdmin.r.headers.get('set-cookie').split(';')[0];expect(await call('report',{cookie:adminPkCookie}),200);
+expect(await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1)}}),401);
+expect(await call('passkey/remove',{cookie:admin,data:{password:'wrong'}}),401);
+expect(await call('passkey/remove',{cookie:admin,data:{password:'adminPassword123!'}}),200);
+expect(await call('report',{cookie:adminPkCookie}),401);
 expect(await call('logout',{cookie:employee,data:{}}),200);
 expect(await call('me',{cookie:employee}),401);
 // Historical month: verify order and separation with signed records through the real handler.
@@ -196,6 +212,16 @@ expect(await call('paid-days',{cookie:admin,data:{id:noticesUser.id,start_day:to
 const targeted=expect(await call('notifications',{cookie:noticesEmployee}),200).notices.find(n=>n.title==='Vacaciones establecidas');assert.ok(targeted);assert.ok(!targeted.body.includes('Aviso de prueba'));assert.ok(targeted.body.includes(todayForNotice.split('-').reverse().join('/')));
 assert.ok(!expect(await call('notifications',{cookie:pdfEmployee}),200).notices.some(n=>n.id===targeted.id));
 expect(await call('push/subscribe',{cookie:noticesEmployee,data:{subscription:{endpoint:'https://127.0.0.1/private',keys:{p256dh:'x'.repeat(87),auth:'x'.repeat(22)}}}}),400);
+// Reading and deleting are personal, bounded, and never erase shared institutional notices.
+expect(await call('notifications/delete',{data:{id:targeted.id}}),401);
+expect(await call('notifications/delete',{cookie:pdfEmployee,data:{id:targeted.id}}),404);
+const targetedRead=db.prepare('SELECT read_at FROM notice_recipients WHERE notice_id=? AND user_id=?').get(targeted.id,noticesUser.id).read_at;
+expect(await call('notifications/read',{cookie:pdfEmployee,data:{ids:[targeted.id]}}),200);assert.equal(db.prepare('SELECT read_at FROM notice_recipients WHERE notice_id=? AND user_id=?').get(targeted.id,noticesUser.id).read_at,targetedRead);
+expect(await call('notifications/read',{cookie:noticesEmployee,data:{ids:[]}}),400);expect(await call('notifications/read',{cookie:noticesEmployee,data:{ids:Array(51).fill(targeted.id)}}),400);
+expect(await call('notifications/read',{cookie:noticesEmployee,data:{ids:[targeted.id,inbox.notices[0].id]}}),200);assert.ok(expect(await call('notifications',{cookie:noticesEmployee}),200).notices.every(n=>n.read_at));
+expect(await call('notifications/delete',{cookie:noticesEmployee,data:{id:inbox.notices[0].id}}),200);assert.ok(!expect(await call('notifications',{cookie:noticesEmployee}),200).notices.some(n=>n.id===inbox.notices[0].id));assert.ok(expect(await call('notifications',{cookie:pdfEmployee}),200).notices.some(n=>n.id===inbox.notices[0].id));assert.ok(db.prepare('SELECT 1 FROM notices WHERE id=?').get(inbox.notices[0].id));
+expect(await call('notifications/delete',{cookie:noticesEmployee,data:{id:inbox.notices[0].id}}),200);
+expect(await call('notifications/delete',{cookie:admin,data:{id:targeted.id}}),200);assert.ok(!expect(await call('notifications',{cookie:admin}),200).notices.some(n=>n.id===targeted.id));assert.ok(expect(await call('notifications',{cookie:noticesEmployee}),200).notices.some(n=>n.id===targeted.id));
 const lateCookie=await newEmployee('lateprompt');const lateUser=expect(await call('me',{cookie:lateCookie}),200).user;
 db.prepare("UPDATE staff SET entry='00:00' WHERE id=?").run(lateUser.id);
 const lateResult=expect(await call('checkin',{cookie:lateCookie,data:{}}),200);assert.equal(lateResult.status,'Retardo');
@@ -242,6 +268,17 @@ expect(await call('report',{cookie:recoveredAdmin}),200);
 expect(await call('login',{data:{username:'admin',password:'adminPassword123!',code:'000000'}}),401);
 assert.deepEqual({staff:db.prepare('SELECT COUNT(*) n FROM staff').get().n,attendance:db.prepare('SELECT COUNT(*) n FROM attendance').get().n,rates:db.prepare('SELECT COUNT(*) n FROM pay_rates').get().n},beforeRecovery);
 assert.ok(!JSON.stringify(db.prepare("SELECT * FROM audit WHERE action='Recuperación de acceso'").all()).includes('newAdminPass123!'));
+// Configuration reads and identity-only edits preserve all saved salaries and schedules.
+const beforeConfig={rates:db.prepare('SELECT * FROM pay_rates ORDER BY user_id,effective_day').all(),schedules:db.prepare('SELECT * FROM schedules ORDER BY id').all()};
+expect(await call('staff',{cookie:recoveredAdmin}),200);expect(await call('pay-rate',{cookie:recoveredAdmin}),200);expect(await call('schedules',{cookie:recoveredAdmin}),200);
+assert.deepEqual(db.prepare('SELECT * FROM pay_rates ORDER BY user_id,effective_day').all(),beforeConfig.rates);assert.deepEqual(db.prepare('SELECT * FROM schedules ORDER BY id').all(),beforeConfig.schedules);
+const setupRates=expect(await call('pay-rate',{cookie:recoveredAdmin}),200),setupToday=expect(await call('me',{cookie:recoveredAdmin}),200).today;
+const createWithPay={name:'Alta con pago',username:'alta con pago',password:'EmployeePass123!',entry:'10:00',grace:15,weekdays:'0,1,2,3,4,5',start_day:setupToday,amount_cents:1250000,salary_period:setupRates.period.id};
+expect(await call('staff',{cookie:recoveredAdmin,data:{...createWithPay,username:'bad salary',amount_cents:-1}}),400);assert.equal(db.prepare('SELECT 1 FROM staff WHERE username=?').get('bad salary'),undefined);
+expect(await call('staff',{cookie:recoveredAdmin,data:createWithPay}),200);const newPaid=db.prepare('SELECT * FROM staff WHERE username=?').get('alta con pago');assert.equal(db.prepare('SELECT amount_cents FROM pay_rates WHERE user_id=?').get(newPaid.id).amount_cents,1250000);
+const preservedPay=db.prepare('SELECT * FROM pay_rates ORDER BY user_id,effective_day').all(),preservedSchedule=db.prepare('SELECT * FROM schedules ORDER BY id').all();
+expect(await call('staff/edit',{cookie:recoveredAdmin,data:{id:newPaid.id,name:'Nombre actualizado',username:newPaid.username,start_day:newPaid.start_day,entry:newPaid.entry,grace:newPaid.grace,weekdays:newPaid.weekdays,password:''}}),200);
+assert.deepEqual(db.prepare('SELECT * FROM pay_rates ORDER BY user_id,effective_day').all(),preservedPay);assert.deepEqual(db.prepare('SELECT * FROM schedules ORDER BY id').all(),preservedSchedule);
 const newSecret=base32(crypto.getRandomValues(new Uint8Array(20)));env.ADMIN_TOTP_SECRET=newSecret;
 expect(await call('report',{cookie:admin}),401);
 console.log(checks+' verificaciones HTTP aprobadas + aserciones de seguridad, integridad, mes y privacidad');

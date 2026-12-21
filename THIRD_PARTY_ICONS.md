@@ -1,6 +1,6 @@
 # Lucide icons
 
-Settings, arrow-right and pencil-line from lucide-static 0.468.0.
+Settings, arrow-right, pencil-line, download, circle-check, calendar-days, wallet and log-out plus users-round, clock-3, landmark, wifi, megaphone and chevron-down from lucide-static 0.468.0.
 
 ISC License
 

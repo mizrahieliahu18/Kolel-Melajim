@@ -28,9 +28,9 @@ export function pdfReport(data,period,brand,closedAt){
   newPage('Registros de asistencia',employee.user.name);
   paragraph(employee.user.name,true);
   paragraph('Monto mensual: '+cash(employee.payment?.baseCents)+' | Descuento: '+cash(employee.payment?.discountCents)+' | Total: '+cash(employee.payment?.netCents));
-  table(['Fecha','Entrada','Llegada','Estado','Verificación'],employee.rows.map(r=>[r.hebrew+'\n'+r.day,r.entry||employee.user.entry||'-',r.at?.slice(0,5)||'-',r.status,r.proof||'-']),[155,49,49,92,178],'Registros de '+employee.user.name);
+  table(['Fecha','Entrada','Llegada','Estado'],employee.rows.map(r=>[r.hebrew+'\n'+r.day,r.entry||employee.user.entry||'-',r.at?.slice(0,5)||'-',r.status]),[200,75,75,173],'Registros de '+employee.user.name);
   const incidents=employee.rows.filter(r=>r.incident);
-  if(incidents.length){ensure(55,'Incidencias');paragraph('Justificaciones',true);for(const r of incidents)paragraph(r.day+' | '+r.incident.status+' | '+r.incident.reason)}
+  if(incidents.length){ensure(55,'Onasim');paragraph('Onasim',true);for(const r of incidents)paragraph(r.day+' | '+r.incident.status+' | '+r.incident.reason)}
  }
  if(cmds.length)pages.push(cmds);
  pages.forEach((p,i)=>{p.push('BT /F1 8 Tf 0.4 0.5 0.46 rg 1 0 0 1 36 25 Tm ('+escape(period.label+' | '+(i+1)+' / '+pages.length)+') Tj ET')});

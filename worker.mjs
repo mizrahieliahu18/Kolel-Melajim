@@ -202,7 +202,7 @@ async function api(r,e,ctx){
    const response=b.response;
    if(!response||typeof response.id!=='string'||response.id.length>2048)return fail('Credencial inválida',401);
    const key=await one(e,'SELECT * FROM passkeys WHERE id=?',response.id);
-   const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role='employee'",key.user_id):null;
+   const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role IN ('employee','admin')",key.user_id):null;
    if(!user||response.response?.userHandle!==b64url(enc.encode(user.id)))return fail('Credencial no reconocida',401);
    let checked;try{checked=await verifyAuthenticationResponse({response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,credential:{id:key.id,publicKey:from64(key.public_key),counter:key.counter}})}catch{return fail('No se pudo validar la credencial',401)}
    if(!checked.verified||!checked.authenticationInfo.userVerified)return fail('No se pudo validar la credencial',401);
@@ -243,7 +243,7 @@ async function api(r,e,ctx){
  }
  const a=await current(e,r);if(!a)return fail('Inicia sesión',401);
  if(p==='/api/logout'&&m==='POST'){const t=sessionToken(r);await run(e,'DELETE FROM sessions WHERE id=?',await sha(t));return json({ok:true},200,{'set-cookie':cookie('',0)})}
- if(p.startsWith('/api/passkey/')&&a.role==='employee'){
+ if(p.startsWith('/api/passkey/')&&['employee','admin'].includes(a.role)){
   if(p.endsWith('/status')&&m==='GET')return json({registered:!!await one(e,'SELECT 1 FROM passkeys WHERE user_id=?',a.id)});
   if(m!=='POST')return fail('Método no autorizado',405);
   if(!await throttle(e,'passkey-user:'+a.id,10,300))return fail('Intenta más tarde',429);
@@ -283,10 +283,21 @@ async function api(r,e,ctx){
   await run(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','notification-prefs:'+a.id,JSON.stringify(next));return json({ok:true,preferences:next});
  }
  if(p==='/api/notifications'&&m==='GET'){
-  await ensureNotifications(e);const notices=a.role==='admin'?await all(e,'SELECT n.*,CASE WHEN r.user_id IS NULL THEN n.created_at ELSE r.read_at END read_at,(SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n LEFT JOIN notice_recipients r ON r.notice_id=n.id AND r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? ORDER BY n.created_at DESC LIMIT 50',a.id);
+  await ensureNotifications(e);
+  const notices=a.role==='admin'?await all(e,'SELECT n.*,CASE WHEN r.user_id IS NULL THEN n.created_at ELSE r.read_at END read_at,(SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n LEFT JOIN notice_recipients r ON r.notice_id=n.id AND r.user_id=? WHERE NOT EXISTS(SELECT 1 FROM notice_dismissals d WHERE d.user_id=? AND d.notice_id=n.id) ORDER BY n.created_at DESC LIMIT 50',a.id,a.id):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? AND NOT EXISTS(SELECT 1 FROM notice_dismissals d WHERE d.user_id=r.user_id AND d.notice_id=n.id) ORDER BY n.created_at DESC LIMIT 50',a.id);
   return json({notices,publicKey:e.VAPID_PUBLIC_KEY||''});
  }
- if(p==='/api/notifications/read'&&m==='POST'){await ensureNotifications(e);await run(e,'UPDATE notice_recipients SET read_at=? WHERE user_id=? AND notice_id=?',new Date().toISOString(),a.id,String(b.id||''));return json({ok:true})}
+ if(p==='/api/notifications/read'&&m==='POST'){
+  await ensureNotifications(e);const values=Array.isArray(b.ids)?b.ids:[b.id];
+  if(!values.length||values.length>50||values.some(id=>typeof id!=='string'||!id||id.length>200))return fail('Avisos no válidos.');
+  const ids=[...new Set(values)];await run(e,'UPDATE notice_recipients SET read_at=? WHERE user_id=? AND notice_id IN ('+ids.map(()=>'?').join(',')+')',new Date().toISOString(),a.id,...ids);return json({ok:true});
+ }
+ if(p==='/api/notifications/delete'&&m==='POST'){
+  await ensureNotifications(e);const id=typeof b.id==='string'?b.id:'';if(!id||id.length>200)return fail('Aviso no válido.');
+  const allowed=await one(e,"SELECT id FROM notices n WHERE id=? AND (?='admin' OR EXISTS(SELECT 1 FROM notice_recipients r WHERE r.notice_id=n.id AND r.user_id=?))",id,a.role,a.id);
+  if(!allowed)return fail('Aviso no disponible.',404);
+  await e.DB.batch([q(e,'INSERT INTO notice_dismissals VALUES(?,?,?) ON CONFLICT(user_id,notice_id) DO NOTHING',a.id,id,new Date().toISOString()),q(e,'UPDATE notice_recipients SET read_at=? WHERE user_id=? AND notice_id=?',new Date().toISOString(),a.id,id)]);return json({ok:true});
+ }
  if(p==='/api/notifications'&&m==='POST'){
   if(a.role!=='admin')return fail('Sin permiso',403);
   if(!await throttle(e,'notice:'+a.id,10,3600))return fail('Espera antes de enviar más avisos.',429);
@@ -353,7 +364,7 @@ async function api(r,e,ctx){
    const used=await one(e,'DELETE FROM location_challenges WHERE user_id=? AND token_hash=? AND expires>? AND day=? RETURNING user_id',a.id,await sha(b.token),Date.now(),now.day);
    if(!used)return fail('Verificación vencida; vuelve a intentarlo',403);
    let reason='';
-   if(b.unavailable===true)reason='Ubicación no disponible o permiso denegado';
+   if(b.unavailable===true)reason=({denied:'El teléfono o el navegador bloqueó el acceso a la ubicación. Revisa el permiso del sitio y la Localización del teléfono',unavailable:'El teléfono no consiguió obtener tu ubicación. Comprueba si Mapas puede localizarte y vuelve a intentarlo cerca de una ventana o al aire libre',timeout:'El teléfono agotó el tiempo para obtener tu ubicación. Vuelve a intentarlo cerca de una ventana o al aire libre',unsupported:'La ubicación no está disponible en este navegador. Abre el enlace directamente en Safari o Chrome'})[['denied','unavailable','timeout','unsupported'].includes(b.locationError)?b.locationError:'']||'Ubicación no disponible o permiso denegado';
    else if(!validPoint(b.lat,b.lon)||!validAccuracy(b.accuracy))reason='Ubicación inválida';
    else {const meters=distance(b.lat,b.lon,fence.lat,fence.lon);
     if(meters-b.accuracy>fence.radius)reason='Fuera del perímetro';
@@ -375,9 +386,9 @@ async function api(r,e,ctx){
   if(await closure(e,period))return fail('Periodo cerrado',409);
   if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
   const record=await one(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,day);if(record?.status==='Puntual')return fail('Llegada puntual ya acreditada',409);
-  if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe una incidencia para ese día',409);
-  const n=await noticeStatements(e,a.id,'Incidencia pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+'\nPendiente de revisión. No se descuenta mientras está pendiente.',null,'admin','incidents');
-  try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Incidencia presentada',a.id,day),...n.statements])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
+  if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe un Onasim para ese día',409);
+  const n=await noticeStatements(e,a.id,'Onasim pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+'\nPendiente de revisión. No se descuenta mientras está pendiente.',null,'admin','incidents');
+  try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Onasim presentado',a.id,day),...n.statements])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
   if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));
   return json({ok:true});
  }
@@ -465,7 +476,9 @@ async function api(r,e,ctx){
   if(!validCivil(start)||Date.parse(start)-Date.parse(local().day)>366*86400000)return fail('Selecciona una fecha válida, como máximo a un año.',400,'start_day');
   if(!name||name.length>100||!/^[a-z0-9._ -]{3,40}$/.test(username)||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120||!weekdays||!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000||typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Revisa los datos: contraseña de 8 caracteres como mínimo y fecha de inicio válida.');
   if(await one(e,'SELECT 1 FROM staff WHERE username=?',username))return fail('Ese usuario ya existe. Elige otro.',409,'username');
-  const id=random();await e.DB.batch([q(e,"INSERT INTO staff(id,username,name,role,password,entry,weekdays,grace,start_day,tracking_start) VALUES(?,?,?,'employee',?,?,?,?,?,?)",id,username,name,await password(e,b.password),entry,weekdays,grace,start,tracking),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Alta',id,JSON.stringify({name,start,tracking}))]);return json({ok:true});
+  const hasSalary=b.amount_cents!==undefined,salaryPeriod=hasSalary?hebrewPeriod(String(b.salary_period||'')):null,currentPeriod=hebrewPeriod(toHebrew(today).id);
+  if(hasSalary&&(!salaryPeriod||salaryPeriod.start<currentPeriod.start||!Number.isSafeInteger(b.amount_cents)||b.amount_cents<0||b.amount_cents>100000000))return fail('Revisa el monto y el mes de aplicación.',400,'amount');
+  const id=random();await e.DB.batch([q(e,"INSERT INTO staff(id,username,name,role,password,entry,weekdays,grace,start_day,tracking_start) VALUES(?,?,?,'employee',?,?,?,?,?,?)",id,username,name,await password(e,b.password),entry,weekdays,grace,start,tracking),...(hasSalary?[q(e,'INSERT INTO pay_rates VALUES(?,?,?)',id,salaryPeriod.start,b.amount_cents)]:[]),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Alta',id,JSON.stringify({name,start,tracking}))]);return json({ok:true});
  }
  if(p==='/api/schedules'&&m==='GET'){
  const h=toHebrew(local().day),months=[],years=[];
@@ -484,9 +497,9 @@ async function api(r,e,ctx){
  if(p==='/api/incidents/review'&&m==='POST'){
   const day=b.day,uid=b.id,decision=b.status,note=typeof b.note==='string'?b.note.trim():'';
   if(!validCivil(day)||!['Aceptada','Rechazada'].includes(decision)||note.length>300)return fail('Decisión inválida');
-  const x=await one(e,'SELECT * FROM incidents WHERE user_id=? AND day=?',uid,day);if(!x||x.status!=='Pendiente'||await closure(e,{id:x.period}))return fail('Incidencia ya resuelta o periodo cerrado',409);
+  const x=await one(e,'SELECT * FROM incidents WHERE user_id=? AND day=?',uid,day);if(!x||x.status!=='Pendiente'||await closure(e,{id:x.period}))return fail('Onasim ya resuelto o periodo cerrado',409);
   const result=await one(e,"UPDATE incidents SET status=?,review_at=?,review_note=? WHERE user_id=? AND day=? AND status='Pendiente' RETURNING user_id",decision,new Date().toISOString(),note,uid,day);
-  if(!result)return fail('Incidencia ya resuelta',409);await audit(e,a.id,'Resolver incidencia',uid,JSON.stringify({day,decision}));return json({ok:true});
+  if(!result)return fail('Onasim ya resuelto',409);await audit(e,a.id,'Resolver Onasim',uid,JSON.stringify({day,decision}));return json({ok:true});
  }
  if(p==='/api/pay-rate'&&m==='POST'){
   const target=await one(e,"SELECT id,start_day FROM staff WHERE id=? AND role='employee'",String(b.id||''));
@@ -553,7 +566,7 @@ async function api(r,e,ctx){
   }
   if(p==='/api/close'){
    if(!period.hebrew||period.end>=now.day||frozen)return fail('El periodo debe haber terminado y no estar cerrado',409);
-   if(incidents.some(i=>i.status==='Pendiente'))return fail('Hay incidencias pendientes de revisar',409);
+   if(incidents.some(i=>i.status==='Pendiente'))return fail('Hay Onasim pendientes de revisar',409);
    if(data.some(x=>x.user.start_day<=period.end&&x.payment.baseCents===null))return fail('Faltan montos mensuales',409);
    const snapshot=JSON.stringify({brandName:(await branding(e)).name,data:data.map(x=>({...x,payment:{...x.payment,closed:true}}))}),at=new Date().toISOString(),integrity=await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([period.id,at,snapshot]));
    await e.DB.batch([q(e,"INSERT INTO period_closures SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM incidents WHERE period=? AND status='Pendiente') AND (SELECT COUNT(*) FROM incidents WHERE period=?)=? AND (SELECT COUNT(*) FROM attendance WHERE day BETWEEN ? AND ?)=? AND (SELECT COUNT(*) FROM verification_failures WHERE day BETWEEN ? AND ?)=? ON CONFLICT(period) DO NOTHING",period.id,at,snapshot,integrity,period.start,period.end,period.id,period.id,incidents.length,period.start,period.end,recs.length,period.start,period.end,failures.length),q(e,"INSERT INTO audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM period_closures WHERE period=? AND integrity=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action='Cierre mensual' AND target=?)",random(),a.id,at,'Cierre mensual',period.id,integrity,period.id,integrity,period.id)]);
@@ -566,7 +579,7 @@ async function api(r,e,ctx){
   }
   if(p==='/api/report')return json({month:period.id,period:periodInfo(period),today:now.day,closedAt:frozen?.closedAt??null,data});
   const brandName=frozen?.brandName||(await branding(e)).name,header=[['Institución',brandName],['Periodo',period.label],['Fechas civiles',period.start+' a '+period.end]];
-  const sheets=[{name:'Resumen',rows:[...header,['Empleado','Puntual','Retardo','Sin registro','No verificado','Puntualidad (%)','Días no laborables pagados','Sin historial'],...data.map(d=>[d.user.name,d.summary.punctual,d.summary.late,d.summary.absent,d.summary.unverified,d.summary.percent??'',d.summary.paid,d.summary.unknown])]},{name:'Detalle',rows:[...header,['Empleado','Fecha','Horario','Llegada verificada','Estado','Verificación','Hora intento no verificado','Fecha hebrea','Incidencia'],...data.flatMap(d=>d.rows.map(r=>[d.user.name,r.day,r.entry||d.user.entry,r.at,r.status,r.proof,r.attempt,r.hebrew,r.incident?.status||'']))]}];
+  const sheets=[{name:'Resumen',rows:[...header,['Empleado','Puntual','Retardo','Sin registro','No verificado','Puntualidad (%)','Días no laborables pagados','Sin historial'],...data.map(d=>[d.user.name,d.summary.punctual,d.summary.late,d.summary.absent,d.summary.unverified,d.summary.percent??'',d.summary.paid,d.summary.unknown])]},{name:'Detalle',rows:[...header,['Empleado','Fecha','Horario','Llegada verificada','Estado','Verificación','Hora intento no verificado','Fecha hebrea','Onasim'],...data.flatMap(d=>d.rows.map(r=>[d.user.name,r.day,r.entry||d.user.entry,r.at,r.status,r.proof,r.attempt,r.hebrew,r.incident?.status||'']))]}];
   if(period.hebrew){const money=c=>c===null?'':c/100;sheets.push({name:'Pagos estimados',rows:[...header,['Empleado','Monto mensual MXN','Días base (divisor 30)','Base proporcional MXN','Valor falta (aprox.)','Faltas computadas','Ajuste estimado MXN','Total estimado MXN','Fecha de pago prevista','Observación'],...data.map(d=>[d.user.name,money(d.payment.baseCents),d.payment.coveredDays,money(d.payment.proportionalCents),money(d.payment.dailyCents),d.payment.absences,money(d.payment.discountCents),money(d.payment.netCents),d.payment.payDate,d.payment.baseCents===null?'Sin monto asignado':(d.payment.trackingIncomplete?'Historial incompleto; ':'')+(d.payment.pendingClose?'Periodo no cerrado; ':'')+(frozen?'Periodo cerrado; ':'')+'Estimación, no pago ejecutado'])]})}
   return new Response(xlsx(sheets),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="asistencia-'+period.id+'.xlsx"','cache-control':'no-store',...SECURITY}});
  }
@@ -581,10 +594,10 @@ export async function remindArrivals(e){
   const preferences=await notificationPreferences(e,user.id),schedule=workSchedule(user,now.day,schedules),entry=Number(schedule.entry.slice(0,2))*60+Number(schedule.entry.slice(3,5)),limit=entry+schedule.grace,warning=limit-1;
   const combined=warning===entry&&preferences.reminders&&preferences.deadline;
   const candidates=[];
-  if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<3)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Registra tu llegada al estar en la institución.'});
-  if(preferences.deadline&&minute===warning)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:'Falta un minuto para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Regístrate si ya estás en la institución.'});
+  if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<3)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Toca este aviso para registrar tu llegada al estar en la institución.'});
+  if(preferences.deadline&&minute===warning)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:'Falta un minuto para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Toca este aviso para registrarte si ya estás en la institución.'});
   for(const candidate of candidates){if(await one(e,'SELECT 1 FROM notices WHERE id=?',candidate.id))continue;const notice=await noticeStatements(e,'system',candidate.title,candidate.body,user.id,'employee',candidate.category,candidate.id);await e.DB.batch(notice.statements);deliveries.push(deliverNotice(e,notice.id))}
  }
  await Promise.allSettled(deliveries);
 }
-export default {scheduled(event,e,ctx){ctx.waitUntil(remindArrivals(e))},async fetch(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(path==='/sw.js'||path==='/'||path==='/index.html')headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
+export default {scheduled(event,e,ctx){ctx.waitUntil(remindArrivals(e))},async fetch(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
