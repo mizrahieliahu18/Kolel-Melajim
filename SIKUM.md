@@ -21,3 +21,7 @@ La validación comprueba extensión y firma básica, tamaño y nombres. No equiv
 `npm test` incluye `sikum-test.mjs`: privacidad entre empleados, origen, autenticación, versiones y concurrencia, formatos admitidos, archivos de tamaño máximo, sustitución completa de fragmentos, notas UTF-8, monto válido, adicional solo al aprobar, revisión, cierre inmutable, PDF y pago del empleado.
 
 `node sikum-test.mjs --browser` verifica además la aplicación real con servidor en memoria: cuatro tamaños de administración, filtros, campos de Pagos y entrega/lectura/cierre de notas. El ejecutor de pruebas usa Playwright y Chromium portátil mediante PLAYWRIGHT_MODULE y PORTABLE_CHROMIUM_MODULE si no están en la ruta local de revisión. Todas estas pruebas usan empleados y datos ficticios, sin contactar proveedores push ni la base real.
+
+## Actualización de nombre y requisitos
+
+La sección se llama ahora Pras. Consultar `PRAS.md`. Se retiró el mínimo arbitrario de caracteres para notas: basta contenido no vacío. Los nombres internos de almacenamiento se conservan para mantener los datos existentes.

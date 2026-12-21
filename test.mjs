@@ -172,7 +172,7 @@ try{
  freeze(RealDate.parse(pastMonth+'-01T13:50:00Z')); // 07:50 Mexico City.
  assert.equal(expect(await call('checkin',{cookie:previousUser,data:{}}),200).status,'Puntual');
  freeze(RealDate.parse(pastMonth+'-02T16:15:00Z')); // 10:15.
- assert.equal(expect(await call('checkin',{cookie:previousUser,data:{}}),200).status,'Retardo');
+ assert.equal(expect(await call('checkin',{cookie:previousUser,data:{reason:'x'}}),200).status,'Retardo');
 }finally{globalThis.Date=RealDate}
 const historical=expect(await call('report?month='+pastMonth,{cookie:admin}),200);
 const h=historical.data.find(x=>x.user.username==='historico');
@@ -224,12 +224,25 @@ expect(await call('notifications/delete',{cookie:noticesEmployee,data:{id:inbox.
 expect(await call('notifications/delete',{cookie:admin,data:{id:targeted.id}}),200);assert.ok(!expect(await call('notifications',{cookie:admin}),200).notices.some(n=>n.id===targeted.id));assert.ok(expect(await call('notifications',{cookie:noticesEmployee}),200).notices.some(n=>n.id===targeted.id));
 const lateCookie=await newEmployee('lateprompt');const lateUser=expect(await call('me',{cookie:lateCookie}),200).user;
 db.prepare("UPDATE staff SET entry='00:00' WHERE id=?").run(lateUser.id);
-const lateResult=expect(await call('checkin',{cookie:lateCookie,data:{}}),200);assert.equal(lateResult.status,'Retardo');
-assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,true);
-expect(await call('incidents',{cookie:lateCookie,data:{day:lateResult.day,reason:'El transporte tuvo una demora.'}}),200);
+const required=expect(await call('checkin',{cookie:lateCookie,data:{}}),428);assert.equal(required.reason_required,true);assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance WHERE user_id=?').get(lateUser.id).n,0);
+assert.equal(expect(await call('checkin',{cookie:lateCookie,data:{reason:'   '}}),428).reason_required,true);
+const lateResult=expect(await call('checkin',{cookie:lateCookie,data:{reason:'x'}}),200);assert.equal(lateResult.status,'Retardo');
+assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,false);
+expect(await call('incidents',{cookie:lateCookie,data:{day:lateResult.day,reason:'El transporte tuvo una demora.'}}),409);
 assert.equal(expect(await call('me',{cookie:lateCookie}),200).pendingLateReason,false);
 assert.equal(db.prepare('SELECT at FROM attendance WHERE user_id=? AND day=?').get(lateUser.id,lateResult.day).at,lateResult.at);
 
+
+// Late registration cannot bypass justification through GPS or a direct API call.
+const lateGeoCookie=await newEmployee('lategeo'),lateGeoUser=expect(await call('me',{cookie:lateGeoCookie}),200).user;
+db.prepare("UPDATE staff SET entry='00:00' WHERE id=?").run(lateGeoUser.id);
+const geoGate=expect(await call('checkin',{cookie:lateGeoCookie,ip:away,data:{}}),428);assert.equal(geoGate.reason_required,true);
+const geoChallenge=expect(await call('checkin',{cookie:lateGeoCookie,ip:away,data:{reason:'x'}}),200);assert.equal(geoChallenge.location_required,true);
+assert.equal(expect(await geo(geoChallenge.token,{lat:19.4,lon:-99.1,accuracy:5},lateGeoCookie),428).reason_required,true);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance WHERE user_id=?').get(lateGeoUser.id).n,0);
+assert.equal(db.prepare('SELECT COUNT(*) n FROM incidents WHERE user_id=?').get(lateGeoUser.id).n,0);
+assert.equal(expect(await geo(geoChallenge.token,{lat:19.4,lon:-99.1,accuracy:5,reason:'x'},lateGeoCookie),200).status,'Retardo');
+assert.equal(db.prepare('SELECT reason FROM incidents WHERE user_id=?').get(lateGeoUser.id).reason,'x');
 
 // Full editing: defaults, salary, explicit overrides, and prior schedule history.
 const fullCookie=await newEmployee('fullprofile'),fullMe=expect(await call('me',{cookie:fullCookie}),200),fullId=fullMe.user.id;

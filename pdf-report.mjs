@@ -22,12 +22,12 @@ export function pdfReport(data,period,brand,closedAt){
  table(['Puntuales','Retardos','Sin registro','No verificado'],[Object.values(counts).map(String)],[131,131,131,130],'Resumen de asistencia');
  const total=data.reduce((n,e)=>n+(e.payment?.netCents||0),0);
  paragraph('Total a pagar: '+cash(total),true);
- table(['Empleado','Monto mensual','Faltas','Descuento','Sikum','Total a pagar'],data.map(e=>[e.user.name,cash(e.payment?.baseCents),String(e.payment?.absences??'—'),cash(e.payment?.discountCents),cash(e.payment?.sikumBonusCents||0),cash(e.payment?.netCents)]),[133,85,35,85,85,100],'Pagos del mes');
+ table(['Empleado','Monto mensual','Faltas','Descuento','Pras','Total a pagar'],data.map(e=>[e.user.name,cash(e.payment?.baseCents),String(e.payment?.absences??'—'),cash(e.payment?.discountCents),cash(e.payment?.sikumBonusCents||0),cash(e.payment?.netCents)]),[133,85,35,85,85,100],'Pagos del mes');
  paragraph('Sin registro y no verificado no acreditan por sí solos una ausencia física. Los intentos no verificados no generan descuento automático.');
  for(const employee of data){
   newPage('Registros de asistencia',employee.user.name);
   paragraph(employee.user.name,true);
-  paragraph('Sikum del mes: '+(employee.payment?.sikumStatus||'Sin entregar')+' | Adicional aprobado: '+cash(employee.payment?.sikumBonusCents||0));
+  paragraph('Pras del mes: '+(employee.payment?.sikumStatus||'Sin entregar')+' | Adicional aprobado: '+cash(employee.payment?.sikumBonusCents||0));
   if(employee.sikum?.submitted_at)paragraph('Entregado: '+employee.sikum.submitted_at.slice(0,10)+' | '+(employee.sikum.kind==='note'?'Nota escrita':employee.sikum.filename));
   paragraph('Monto mensual: '+cash(employee.payment?.baseCents)+' | Descuento: '+cash(employee.payment?.discountCents)+' | Total: '+cash(employee.payment?.netCents));
   table(['Fecha','Entrada','Llegada','Estado'],employee.rows.map(r=>[r.hebrew+'\n'+r.day,r.entry||employee.user.entry||'-',r.at?.slice(0,5)||'-',r.status]),[200,75,75,173],'Registros de '+employee.user.name);

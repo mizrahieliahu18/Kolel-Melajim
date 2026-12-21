@@ -91,3 +91,9 @@ El bloque verde móvil se redujo a unos 154px a 390px de ancho, aproximadamente 
 ## Sikum conectado al servidor
 
 La propuesta aislada anterior fue sustituida en producción por la integración descrita en `SIKUM.md`: documentos privados PDF/Word/Pages/texto o notas escritas, revisión, adicional por aprobación, cierre y reporte mensual. Los HTML antiguos de `review` son muestras históricas y no se usan como versión productiva.
+
+## Pras y motivo obligatorio al registrar tarde
+
+La sección productiva se llama Pras. Sus requisitos de entrega se editan en Configuración → Reglas de Pras. Se mantienen los documentos e importes anteriores; no hay un bono automático de puntualidad en esta versión. Ver `PRAS.md`.
+
+El registro tardío exige un motivo no vacío y lo guarda en la misma transacción que la llegada. Cerrar la ventana cancela el registro, no pospone un registro ya creado. Los motivos y notas no tienen mínimo arbitrario de caracteres. Las pruebas HTTP y de navegador cubren el texto de un carácter, texto vacío, cancelación, GPS y la conservación de los cierres.

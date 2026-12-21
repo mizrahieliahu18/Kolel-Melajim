@@ -9,6 +9,7 @@ await event('push',{data:{json:()=>payload}});assert.equal(shown.at(-1).actions[
 const clickData=shown.at(-1).data;const click=()=>event('notificationclick',{action:'checkin',notification:{data:clickData,close(){}}});
 await click();assert.equal(posted.length,1);assert.equal(posted[0].method,'POST');assert.equal(posted[0].body,'{}');assert.equal(shown.at(-1).title,'Llegada registrada');assert.equal(opened.length,0);
 result={location_required:true,token:'test'};await click();assert.match(opened.at(-1),/^\/\?registro=1&registro_aviso=/);assert.equal(posted.length,2);
+result={reason_required:true,day:account.today};httpStatus=428;await click();assert.match(opened.at(-1),/^\/\?registro=1&registro_aviso=/);posted.pop();
 account={...account,user:{id:'other'}};await click();assert.equal(posted.length,2);
 account={user:{id:'person'},today:'2026-12-18'};await click();assert.equal(posted.length,2);
 account={user:{id:'person'},today:'2026-12-17'};result={error:'Fuera del perímetro'};httpStatus=403;await click();assert.equal(shown.at(-1).title,'No se registró la llegada');

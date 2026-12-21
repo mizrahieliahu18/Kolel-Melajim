@@ -51,10 +51,10 @@ try{
  let me=await call('me',undefined,ea);assert.equal(me.todayEx.status,'Shabat');assert.equal(me.payment.baseCents,1200000);assert.equal(me.payment.netCents,1200000);assert.equal(me.period.id,'H5787-07');assert.equal(me.payment.dailyCents,40000);assert.equal(me.payment.payDate,'2026-10-11'); // verified below against period boundaries
  await call('checkin',{},ea,409);
  freeze('2026-09-14');ea=await login('examplea');me=await call('me',undefined,ea);assert.equal(me.todayEx.status,'Vacaciones');assert.equal(me.rows.find(r=>r.day==='2026-09-13').status,'Festivo');assert.equal(me.payment.absences,0);await call('checkin',{},ea,409);
- freeze('2026-09-16','13:50:00');ea=await login('examplea');assert.equal((await call('me',undefined,ea)).todaySchedule.entry,'08:00');assert.equal((await call('checkin',{},ea)).status,'Puntual');
- freeze('2026-09-17','15:20:00');ea=await login('examplea');assert.equal((await call('me',undefined,ea)).todaySchedule.entry,'09:00');assert.equal((await call('checkin',{},ea)).status,'Retardo');
- freeze('2026-09-18');ea=await login('examplea');const t=await call('checkin',{},ea,200,'192.0.2.8');await call('location-check',{token:t.token,unavailable:true},ea,403,'192.0.2.8');
- freeze('2026-09-20');ea=await login('examplea');await call('checkin',{},ea,200,'192.0.2.8'); // se corta la conexión antes de responder al desafío
+ freeze('2026-09-16','13:50:00');ea=await login('examplea');assert.equal((await call('me',undefined,ea)).todaySchedule.entry,'08:00');assert.equal((await call('checkin',{reason:'x'},ea)).status,'Puntual');
+ freeze('2026-09-17','15:20:00');ea=await login('examplea');assert.equal((await call('me',undefined,ea)).todaySchedule.entry,'09:00');assert.equal((await call('checkin',{reason:'x'},ea)).status,'Retardo');
+ freeze('2026-09-18');ea=await login('examplea');const t=await call('checkin',{reason:'x'},ea,200,'192.0.2.8');await call('location-check',{token:t.token,unavailable:true,reason:'x'},ea,403,'192.0.2.8');
+ freeze('2026-09-20');ea=await login('examplea');await call('checkin',{reason:'x'},ea,200,'192.0.2.8'); // se corta la conexión antes de responder al desafío
  freeze('2026-09-23');ea=await login('examplea');me=await call('me',undefined,ea);assert.equal(me.rows.find(r=>r.day==='2026-09-22').status,'Festivo');assert.equal(me.rows.find(r=>r.day==='2026-09-18').status,'No verificado');assert.equal(me.rows.find(r=>r.day==='2026-09-20').status,'No verificado');assert.equal(me.rows.find(r=>r.day==='2026-09-20').proof,'Verificación de ubicación iniciada, pendiente de completar');assert.equal(me.summary.unverified,2);assert.equal(me.summary.late,1);assert.equal(me.payment.absences,me.summary.absent);assert.equal(me.payment.netCents,1200000-me.summary.absent*40000);
  freeze('2026-10-11');const closing=await login('admin',true);const provisional=await call('report?period=H5787-07',undefined,closing);assert.equal(provisional.data[0].payment.pendingClose,true);assert.equal(provisional.data[0].rows.at(-1).status,'Pendiente');
  await call('close',{period:'H5787-07'},closing,409);
@@ -77,6 +77,7 @@ try{
  await call('close',{period:'H5787-07'},admin2,409);
  await call('incidents/review',{id:a,day:'2026-10-05',status:'Aceptada',note:'Justificada al cierre'},admin2);
  const resolved=(await call('report?period=H5787-07',undefined,admin2)).data.find(x=>x.user.id===a);assert.equal(resolved.rows.find(r=>r.day==='2026-10-05').status,'Sin registro');assert.equal(resolved.rows.find(r=>r.day==='2026-09-16').entry,'08:00');assert.equal(resolved.payment.absences,d.payment.absences-1);assert.equal(resolved.payment.netCents,d.payment.netCents+40000);
+ await call('incidents/review',{id:a,day:'2026-09-17',status:'Aceptada'},admin2);
  await call('close',{period:'H5787-07'},ea,403);await call('close',{period:'H5787-07'},admin2);await call('close',{period:'H5787-07'},admin2,409);
  const closed=await call('report?period=H5787-07',undefined,admin2);assert.ok(closed.closedAt);assert.equal(closed.data[0].payment.netCents,resolved.payment.netCents);assert.equal(closed.data[0].payment.closed,true);
  await call('incidents',{day:'2026-10-06',reason:'No pude registrar por falta de conexión'},ea,409);

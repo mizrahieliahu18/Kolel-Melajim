@@ -1,4 +1,5 @@
-import {handleSikum,sikumRows,sikumPayment} from './sikum.mjs';
+import {prasPolicy} from './pras-policy.mjs';
+import {handlePras,sikumRows,sikumPayment} from './sikum.mjs';
 import {expandPaidDays,makePaidVersion,updatePaidVersions} from './paid-repeat.mjs';
 import {sendDevicePush,ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
 import {pdfReport} from './pdf-report.mjs';
@@ -166,7 +167,7 @@ async function api(r,e,ctx){
  if(!['GET','POST'].includes(m))return fail('Método no autorizado',405);
  if(m!=='GET'&&r.headers.get('origin')!==u.origin)return fail('Origen no autorizado',403);
  if(!e.CODE_SECRET||e.CODE_SECRET.length<32)return fail('Configuración del servidor pendiente',503);
- if(p==='/api/sikum'||p.startsWith('/api/sikum/')){const a=await current(e,r);if(!a)return fail('Inicia sesión',401);const parsed=m==='POST'?await bodyJSON(r,p==='/api/sikum/submit'?5700000:4096):{data:null};if(parsed.error)return parsed.error;return handleSikum(r,e,a,parsed.data,{day:local().day,json,fail,security:SECURITY,throttle,ctx})}
+ if(p==='/api/sikum'||p.startsWith('/api/sikum/')){const a=await current(e,r);if(!a)return fail('Inicia sesión',401);const parsed=m==='POST'?await bodyJSON(r,p==='/api/sikum/submit'?5700000:4096):{data:null};if(parsed.error)return parsed.error;return handlePras(r,e,a,parsed.data,{day:local().day,json,fail,security:SECURITY,throttle,ctx})}
  const parsed=m==='POST'?await bodyJSON(r,p==='/api/branding'?300000:p.startsWith('/api/passkey/')?32000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
  if(p==='/api/branding'&&m==='GET')return json(await branding(e));
  if(p==='/api/setup-info'&&m==='POST'){
@@ -333,6 +334,8 @@ async function api(r,e,ctx){
   await run(e,'INSERT INTO push_subscriptions VALUES(?,?,?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,subscription=excluded.subscription,created_at=excluded.created_at',b.subscription.endpoint,a.id,JSON.stringify(b.subscription),new Date().toISOString());return json({ok:true});
  }
  if(p==='/api/push/unsubscribe'&&m==='POST'){await ensureNotifications(e);await run(e,'DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?',String(b.endpoint||''),a.id);return json({ok:true})}
+ if(p==='/api/pras-policy'&&m==='GET')return json(await prasPolicy(e));
+ if(p==='/api/pras-policy'&&m==='POST'){if(a.role!=='admin')return fail('Solo el jefe puede cambiar las reglas.',403);const instructions=typeof b.instructions==='string'?b.instructions.trim():'';if(!instructions||instructions.length>1200)return fail('Escribe las reglas (hasta 1,200 caracteres).',400,'instructions');await e.DB.batch([q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','pras-policy',JSON.stringify({instructions})),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Reglas de Pras','institución',instructions)]);return json({ok:true})}
  if(p==='/api/me'&&m==='GET'){
   const now=local(),p=resolvePeriod(u.searchParams,now.day);if(!p)return fail('Mes inválido');
   const frozen=await closure(e,p),recs=frozen?[]:await all(e,'SELECT * FROM attendance WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end);
@@ -343,8 +346,8 @@ async function api(r,e,ctx){
   const rows=frozen?(frozenUser?.rows||[]):annotatedRows(a,recs,await all(e,'SELECT * FROM verification_failures WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end),p,now.day,exceptions,policies,schedules,await incidentFor(e,p,a.id));
   const todayEx=now.day<a.start_day?{status:'Aún no inicia',reason:'Inicio laboral: '+a.start_day}:dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),policies);
   const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
-  const mySikum=a.role==='employee'&&!frozen?(await sikumRows(e,p.id,a.id))[0]:null;
-  return json({pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:toHebrew(now.day).label,period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),mySikum)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  const myPras=a.role==='employee'&&!frozen?(await sikumRows(e,p.id,a.id))[0]:null;
+  return json({pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:toHebrew(now.day).label,period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);
@@ -352,6 +355,9 @@ async function api(r,e,ctx){
   const now=local();
   if(now.day<a.start_day||now.day<a.tracking_start||dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),await policiesFor(e)))return fail('Día no laborable: no es necesario registrar llegada',409);
   if(await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',a.id,now.day))return fail('Ya existe un registro de hoy',409);
+  const status=classify(workSchedule(a,now.day,await schedulesFor(e,a.id)),now.time),lateReason=typeof b.reason==='string'?b.reason.trim():'';
+  if(lateReason.length>400)return fail('El motivo debe tener hasta 400 caracteres.',400,'reason');
+  if(status==='Retardo'&&!lateReason)return json({reason_required:true,day:now.day,error:'Es obligatorio escribir el motivo de demora. Abre la app para completar tu registro.'},428);
   let proof='Conexión autorizada';
   if(!await network(e,r)){
    const fence=await geofence(e);
@@ -376,15 +382,16 @@ async function api(r,e,ctx){
    if(reason){await recordFailure(e,a.id,now,reason);return fail(reason+'. No se registró asistencia. Puedes volver a intentarlo.',403)}
    proof='Ubicación puntual';
   }
-  const status=classify(workSchedule(a,now.day,await schedulesFor(e,a.id)),now.time);
+  const latePeriod=hebrewPeriod(toHebrew(now.day).id),lateNotice=status==='Retardo'?await noticeStatements(e,a.id,'Onasim pendiente',a.name+' · '+now.day.split('-').reverse().join('/')+'\n'+lateReason+'\nMotivo de demora pendiente de revisión.',null,'admin','incidents'):null;
   const row={user_id:a.id,day:now.day,at:now.time,proof,status};const integrity=await seal(e,row);
-  try{await e.DB.batch([q(e,'INSERT INTO attendance VALUES(?,?,?,?,?,?)',a.id,now.day,now.time,proof,status,integrity),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Llegada acreditada',a.id,JSON.stringify({day:now.day,integrity}))])}
+  try{await e.DB.batch([q(e,'INSERT INTO attendance VALUES(?,?,?,?,?,?)',a.id,now.day,now.time,proof,status,integrity),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Llegada acreditada',a.id,JSON.stringify({day:now.day,integrity})),...(lateNotice?[q(e,"INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id,day) DO UPDATE SET reason=excluded.reason,submitted_at=excluded.submitted_at,status='Pendiente',review_at=NULL,review_note=NULL,period=excluded.period",a.id,now.day,lateReason,new Date().toISOString(),'Pendiente',null,null,latePeriod.id),...lateNotice.statements]:[])])}
   catch(err){if(await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',a.id,now.day))return fail('Ya existe un registro de hoy',409);if(await one(e,'SELECT 1 FROM period_closures WHERE ? BETWEEN start_day AND end_day',now.day))return fail('Periodo cerrado',409);throw err}
+  if(lateNotice&&ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,lateNotice.id));
   return json({day:now.day,at:now.time,status,proof});
  }
  if(p==='/api/incidents'&&m==='POST'&&a.role==='employee'){
   const day=b.day,reason=typeof b.reason==='string'?b.reason.trim():'',today=local().day;
-  if(!validCivil(day)||day>today||day<a.start_day||day<a.tracking_start||reason.length<8||reason.length>400)return fail('Fecha o explicación inválida');
+  if(!validCivil(day)||day>today||day<a.start_day||day<a.tracking_start||!reason||reason.length>400)return fail('Fecha o explicación inválida');
   const period=hebrewPeriod(toHebrew(day).id);
   if(await closure(e,period))return fail('Periodo cerrado',409);
   if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
@@ -571,7 +578,7 @@ async function api(r,e,ctx){
   if(p==='/api/close'){
    if(!period.hebrew||period.end>=now.day||frozen)return fail('El periodo debe haber terminado y no estar cerrado',409);
    if(incidents.some(i=>i.status==='Pendiente'))return fail('Hay Onasim pendientes de revisar',409);
-   if(sikums.some(x=>x.status==='Pendiente de revisión'))return fail('Hay Sikum pendientes de revisar. Apruébalos o solicita corrección antes de cerrar.',409);
+   if(sikums.some(x=>x.status==='Pendiente de revisión'))return fail('Hay Pras pendientes de revisar. Apruébalos o solicita corrección antes de cerrar.',409);
    if(data.some(x=>x.user.start_day<=period.end&&x.payment.baseCents===null))return fail('Faltan montos mensuales',409);
    const snapshot=JSON.stringify({brandName:(await branding(e)).name,data:data.map(x=>({...x,payment:{...x.payment,closed:true}}))}),at=new Date().toISOString(),integrity=await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([period.id,at,snapshot]));
    await e.DB.batch([q(e,"INSERT INTO period_closures SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM incidents WHERE period=? AND status='Pendiente') AND (SELECT COUNT(*) FROM incidents WHERE period=?)=? AND (SELECT COUNT(*) FROM attendance WHERE day BETWEEN ? AND ?)=? AND (SELECT COUNT(*) FROM verification_failures WHERE day BETWEEN ? AND ?)=? AND (SELECT COALESCE(SUM(version),0) FROM sikum_submissions WHERE period=?)=? ON CONFLICT(period) DO NOTHING",period.id,at,snapshot,integrity,period.start,period.end,period.id,period.id,incidents.length,period.start,period.end,recs.length,period.start,period.end,failures.length,period.id,sikums.reduce((n,x)=>n+x.version,0)),q(e,"INSERT INTO audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM period_closures WHERE period=? AND integrity=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action='Cierre mensual' AND target=?)",random(),a.id,at,'Cierre mensual',period.id,integrity,period.id,integrity,period.id)]);
@@ -585,7 +592,7 @@ async function api(r,e,ctx){
   if(p==='/api/report')return json({month:period.id,period:periodInfo(period),today:now.day,closedAt:frozen?.closedAt??null,data});
   const brandName=frozen?.brandName||(await branding(e)).name,header=[['Institución',brandName],['Periodo',period.label],['Fechas civiles',period.start+' a '+period.end]];
   const sheets=[{name:'Resumen',rows:[...header,['Empleado','Puntual','Retardo','Sin registro','No verificado','Puntualidad (%)','Días no laborables pagados','Sin historial'],...data.map(d=>[d.user.name,d.summary.punctual,d.summary.late,d.summary.absent,d.summary.unverified,d.summary.percent??'',d.summary.paid,d.summary.unknown])]},{name:'Detalle',rows:[...header,['Empleado','Fecha','Horario','Llegada verificada','Estado','Verificación','Hora intento no verificado','Fecha hebrea','Onasim'],...data.flatMap(d=>d.rows.map(r=>[d.user.name,r.day,r.entry||d.user.entry,r.at,r.status,r.proof,r.attempt,r.hebrew,r.incident?.status||'']))]}];
-  if(period.hebrew){const money=c=>c===null?'':c/100;sheets.push({name:'Pagos estimados',rows:[...header,['Empleado','Monto mensual MXN','Días base (divisor 30)','Base proporcional MXN','Valor falta (aprox.)','Faltas computadas','Ajuste estimado MXN','Adicional Sikum aprobado MXN','Estado Sikum','Total estimado MXN','Fecha de pago prevista','Observación'],...data.map(d=>[d.user.name,money(d.payment.baseCents),d.payment.coveredDays,money(d.payment.proportionalCents),money(d.payment.dailyCents),d.payment.absences,money(d.payment.discountCents),money(d.payment.sikumBonusCents||0),d.payment.sikumStatus||'Sin entregar',money(d.payment.netCents),d.payment.payDate,d.payment.baseCents===null?'Sin monto asignado':(d.payment.trackingIncomplete?'Historial incompleto; ':'')+(d.payment.pendingClose?'Periodo no cerrado; ':'')+(frozen?'Periodo cerrado; ':'')+'Estimación, no pago ejecutado'])]})}
+  if(period.hebrew){const money=c=>c===null?'':c/100;sheets.push({name:'Pagos estimados',rows:[...header,['Empleado','Monto mensual MXN','Días base (divisor 30)','Base proporcional MXN','Valor falta (aprox.)','Faltas computadas','Ajuste estimado MXN','Adicional Pras aprobado MXN','Estado Pras','Total estimado MXN','Fecha de pago prevista','Observación'],...data.map(d=>[d.user.name,money(d.payment.baseCents),d.payment.coveredDays,money(d.payment.proportionalCents),money(d.payment.dailyCents),d.payment.absences,money(d.payment.discountCents),money(d.payment.sikumBonusCents||0),d.payment.sikumStatus||'Sin entregar',money(d.payment.netCents),d.payment.payDate,d.payment.baseCents===null?'Sin monto asignado':(d.payment.trackingIncomplete?'Historial incompleto; ':'')+(d.payment.pendingClose?'Periodo no cerrado; ':'')+(frozen?'Periodo cerrado; ':'')+'Estimación, no pago ejecutado'])]})}
   return new Response(xlsx(sheets),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="asistencia-'+period.id+'.xlsx"','cache-control':'no-store',...SECURITY}});
  }
  return fail('No encontrado',404);

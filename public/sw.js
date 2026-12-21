@@ -40,7 +40,7 @@ self.addEventListener('notificationclick',event=>{event.notification.close();eve
   if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
   try{
    const response=await fetch('/api/checkin',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}),result=await response.json();
-   if(response.ok&&result.location_required){await openDestination('/?registro=1',{id:data.id||'checkin:'+data.user+':'+data.day,user:data.user,day:data.day});return}
+   if((response.ok&&result.location_required)||result.reason_required){await openDestination('/?registro=1',{id:data.id||'checkin:'+data.user+':'+data.day,user:data.user,day:data.day});return}
    if(response.ok){await self.registration.showNotification('Llegada registrada',{body:'Hora: '+result.at+' · '+result.status+(result.status==='Retardo'?'. Abre la app para explicar el motivo.':''),icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders',user:me.user.id,day:me.today}});if(result.status==='Retardo')await openDestination('/?registro=1&demora=1');return}
    await self.registration.showNotification('No se registró la llegada',{body:result.error||'Abre la app para completar la verificación.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return;
   }catch{await self.registration.showNotification('Sin conexión',{body:'No se confirmó tu llegada. Abre la app y vuelve a intentarlo.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}

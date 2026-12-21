@@ -27,7 +27,7 @@ try{
  await check('location-check',{token:pending.token,lat:19.4,lon:-99.1,accuracy:5},b,403,'192.0.2.8');
  // Requests from another origin cannot issue or consume a location challenge.
  await check('location-check',{token:pending.token,lat:19.4,lon:-99.1,accuracy:5},a,403,'192.0.2.8',{origin:'https://otro.example'});
- freeze('2026-09-16T05:59:30Z');const atMidnight=await(await check('checkin',{},a,200,'192.0.2.8')).json();
+ freeze('2026-09-16T05:59:30Z');const atMidnight=await(await check('checkin',{reason:'x'},a,200,'192.0.2.8')).json();
  freeze('2026-09-16T06:00:10Z');await check('location-check',{token:atMidnight.token,lat:19.4,lon:-99.1,accuracy:5},a,403,'192.0.2.8');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance').get().n,0);
  // Concurrent duplicate submissions: exactly one signed record and one audit event.
