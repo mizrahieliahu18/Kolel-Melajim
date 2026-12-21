@@ -70,3 +70,5 @@ const eyeIcon=hidden=>'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 function passwordEyes(){document.querySelectorAll('input[type=password]').forEach(input=>{if(input.dataset.hasEye)return;input.dataset.hasEye='true';const wrap=document.createElement('span');wrap.className='password-control';input.replaceWith(wrap);wrap.append(input);const b=document.createElement('button');b.type='button';b.className='password-eye';b.setAttribute('aria-label','Mostrar contraseña');b.setAttribute('aria-pressed','false');b.innerHTML=eyeIcon(true);b.onclick=()=>{const show=input.type==='password';input.type=show?'text':'password';b.setAttribute('aria-label',show?'Ocultar contraseña':'Mostrar contraseña');b.setAttribute('aria-pressed',String(show));b.innerHTML=eyeIcon(!show)};wrap.append(b)})}
 
 passwordEyes();
+
+const activationFragment=new URLSearchParams(location.hash.slice(1));const activationToken=activationFragment.get('activar');if(activationToken){const input=document.querySelector('#unlock [name=secret]');if(input){input.value=activationToken;history.replaceState(history.state,'',location.pathname);document.querySelector('#unlock').requestSubmit()}}

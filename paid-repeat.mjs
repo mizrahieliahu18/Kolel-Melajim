@@ -7,7 +7,11 @@ export function expandPaidDays(rows,metadata,range,user){
  const result=rows.filter(r=>!rules.has(r.id));
  for(const [id,meta] of rules){for(const version of meta.versions){if(!version.active||version.from>range.end||(version.to&&version.to<range.start))continue;const data=version.data;if(user&&data.user_id!==null&&data.user_id!==user)continue;
   const intervals=[];
-  if(data.repeat==='annual'){
+  if(data.repeat==='annual'&&data.calendar==='civil'){
+   const offset=Number(data.end_day.slice(0,4))-Number(data.start_day.slice(0,4));
+   const at=(anchor,year)=>{const month=Number(anchor.slice(5,7)),day=Number(anchor.slice(8)),last=new Date(Date.UTC(year,month,0)).getUTCDate();return year+'-'+String(month).padStart(2,'0')+'-'+String(Math.min(day,last)).padStart(2,'0')};
+   for(let year=Math.max(Number(data.start_day.slice(0,4)),Number(range.start.slice(0,4))-1);year<=Number(range.end.slice(0,4))+1;year++)intervals.push([at(data.start_day,year),at(data.end_day,year+offset)]);
+  }else if(data.repeat==='annual'){
    const start=toHebrew(data.start_day),end=toHebrew(data.end_day),offset=end.year-start.year;
    const from=Math.max(start.year,toHebrew(range.start).year-1),until=toHebrew(range.end).year+1;
    for(let year=from;year<=until;year++){const a=annualDate(start,year),b=annualDate(end,year+offset);if(a&&b&&a<=b)intervals.push([a,b])}

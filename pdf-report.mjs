@@ -1,12 +1,14 @@
+import {currentInstitution} from './institution.mjs';
 const latin=s=>String(s??'').normalize('NFC').replace(/[–—]/g,'-').replace(/[“”]/g,'"').replace(/[‘’]/g,"'").replace(/…/g,'...').replace(/[^\x20-\x7e\xa0-\xff]/g,'?');
 const escape=s=>latin(s).replaceAll('\\','\\\\').replaceAll('(','\\(').replaceAll(')','\\)');
-const cash=n=>n==null?'Sin asignar':new Intl.NumberFormat('es-MX',{style:'currency',currency:'MXN'}).format(n/100);
+const cash=n=>n==null?'Sin asignar':new Intl.NumberFormat(currentInstitution().locale,{minimumFractionDigits:2,maximumFractionDigits:2}).format(n/100)+' '+currentInstitution().currency;
 function wrap(text,width,size){const cap=Math.max(3,Math.floor(width/(size*.55))),parts=[];for(const line of String(text??'').split('\n')){let current='';for(let word of line.split(/\s+/)){while(word.length>cap){if(current){parts.push(current);current=''}parts.push(word.slice(0,cap));word=word.slice(cap)}if((current+' '+word).trim().length>cap){parts.push(current);current=word}else current=(current+' '+word).trim()}parts.push(current)}return parts}
 export function pdfReport(data,period,brand,closedAt){
+ const brandColor=currentInstitution().primary.slice(1).match(/../g).map(x=>(parseInt(x,16)/255).toFixed(3)).join(' ');
  const pages=[];let cmds=[],y=0;
  const text=(s,x,top,size=10,bold=false,color='0.10 0.22 0.22')=>cmds.push('BT /'+(bold?'F2':'F1')+' '+size+' Tf '+color+' rg 1 0 0 1 '+x+' '+(842-top)+' Tm ('+escape(s)+') Tj ET');
  const rect=(x,top,w,h,c)=>cmds.push(c+' rg '+x+' '+(842-top-h)+' '+w+' '+h+' re f');
- const newPage=(title,subtitle='')=>{if(cmds.length)pages.push(cmds);cmds=[];rect(0,0,595,88,'0.07 0.23 0.25');text(brand,36,35,17,true,'1 1 1');text(title,36,58,12,true,'0.91 0.84 0.64');text(period.label+(subtitle?' | '+subtitle:''),36,76,9,false,'0.83 0.92 0.88');y=114};
+ const newPage=(title,subtitle='')=>{if(cmds.length)pages.push(cmds);cmds=[];rect(0,0,595,88,brandColor);text(brand,36,35,17,true,'1 1 1');text(title,36,58,12,true,'0.91 0.84 0.64');text(period.label+(subtitle?' | '+subtitle:''),36,76,9,false,'0.83 0.92 0.88');y=114};
  const ensure=(height,title)=>{if(y+height>790)newPage(title,'Continuación')};
  const paragraph=(s,bold=false)=>{const lines=wrap(s,523,10);ensure(lines.length*14+12,'Reporte mensual');for(const line of lines){text(line,36,y,10,bold);y+=14}y+=10};
  const table=(headers,rows,widths,title)=>{

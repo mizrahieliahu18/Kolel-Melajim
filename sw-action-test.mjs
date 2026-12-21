@@ -16,7 +16,7 @@ account={user:{id:'person'},today:'2026-12-17'};result={error:'Fuera del períme
 result={at:'09:30:00',status:'Retardo'};httpStatus=200;await click();assert.match(shown.at(-1).body,/motivo/);assert.equal(opened.at(-1),'/?registro=1&demora=1');
 console.log('Registro desde notificación comprobado: acción explícita, servidor, misma cuenta/día, ubicación obligatoria y motivo al llegar tarde.');
 
-const receipts=[];context.clients.matchAll=async()=>[{postMessage:message=>receipts.push(message)}];const oldFetch=context.fetch;context.fetch=async()=>{throw Error('Sin conexión de consulta')};const before=requests.length;await event('push',{data:{json:()=>({test:true,id:'probe'})}});assert.equal(shown.at(-1).title,'Prueba de notificaciones');assert.equal(receipts.at(-1).id,'probe');assert.equal(requests.length,before);await event('push',{data:{json:()=>payload}});assert.equal(shown.at(-1).title,'Kolel Melajim');assert.equal(shown.at(-1).data.tapToCheckin,false);context.fetch=oldFetch;
+const receipts=[];context.clients.matchAll=async()=>[{postMessage:message=>receipts.push(message)}];const oldFetch=context.fetch;context.fetch=async()=>{throw Error('Sin conexión de consulta')};const before=requests.length;await event('push',{data:{json:()=>({test:true,id:'probe'})}});assert.equal(shown.at(-1).title,'Prueba de notificaciones');assert.equal(receipts.at(-1).id,'probe');assert.equal(requests.length,before);await event('push',{data:{json:()=>payload}});assert.equal(shown.at(-1).title,'Tu institución');assert.equal(shown.at(-1).data.tapToCheckin,false);context.fetch=oldFetch;
 
 context.clients.matchAll=async()=>[];
 // A body tap (iPhone) opens a single-use foreground handoff; it never posts attendance in the worker.

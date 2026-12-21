@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS pay_rates(user_id TEXT NOT NULL REFERENCES staff(id),
 CREATE TABLE IF NOT EXISTS paid_days(id TEXT PRIMARY KEY,user_id TEXT REFERENCES staff(id),start_day TEXT NOT NULL,end_day TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('Vacaciones','Festivo')),note TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS paid_days_period ON paid_days(start_day,end_day,user_id);
 CREATE TABLE IF NOT EXISTS calendar_policy(effective_day TEXT PRIMARY KEY,holiday_mode TEXT NOT NULL,unverified_absence INTEGER NOT NULL CHECK(unverified_absence IN (0,1)),pay_rule TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES staff(id),weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 5),start_day TEXT NOT NULL,end_day TEXT,entry TEXT NOT NULL,grace INTEGER NOT NULL, UNIQUE(user_id,weekday,start_day));
+CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES staff(id),weekday INTEGER NOT NULL CHECK(weekday BETWEEN 0 AND 6),start_day TEXT NOT NULL,end_day TEXT,entry TEXT NOT NULL,grace INTEGER NOT NULL, UNIQUE(user_id,weekday,start_day));
 CREATE INDEX IF NOT EXISTS schedule_lookup ON schedules(user_id,start_day,end_day);
 CREATE TABLE IF NOT EXISTS incidents(user_id TEXT NOT NULL REFERENCES staff(id),day TEXT NOT NULL,reason TEXT NOT NULL,submitted_at TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('Pendiente','Aceptada','Rechazada')),review_at TEXT,review_note TEXT,period TEXT NOT NULL,PRIMARY KEY(user_id,day));
 CREATE INDEX IF NOT EXISTS incidents_period ON incidents(period,status);

@@ -1,6 +1,8 @@
 node_modules/
 .wrangler/
-.dev.vars*
+tmp/
+instalaciones/
 .env*
-*.sqlite
+.dev.vars*
+*.log
 *.xlsx

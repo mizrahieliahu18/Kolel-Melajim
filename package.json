@@ -9,11 +9,13 @@
   },
   "devDependencies": {
     "@levischuck/tiny-cbor": "0.2.13",
+    "@resvg/resvg-js": "^2.6.2",
     "wrangler": "4.173.1"
   },
   "scripts": {
     "test": "node test.mjs && node calendar-test.mjs && node audit-security.mjs && node notification-test.mjs && node paid-repeat-test.mjs && node incidents-vacations-test.mjs && node reminder-test.mjs && node sw-action-test.mjs && node sikum-test.mjs",
     "audit:annual": "node annual-test.mjs",
-    "test:browser": "node browser-test.cjs"
+    "test:browser": "node browser-test.cjs",
+    "test:platform": "node platform-test.mjs && node provision-test.mjs"
   }
 }

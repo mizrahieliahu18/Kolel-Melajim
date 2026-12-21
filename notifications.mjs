@@ -1,6 +1,7 @@
+import {providerCall,remainingBudget} from './institution.mjs';
 import webpush from 'web-push';
 const ready=new WeakMap();
-export const notificationDefaults={general:true,vacations:true,incidents:true,reminders:true,deadline:true,pras:true};
+export const notificationDefaults={general:true,vacations:true,incidents:true,reminders:true,deadline:true,pras:true,custom:true};
 export async function notificationPreferences(e,user){const row=await e.DB.prepare('SELECT value FROM settings WHERE key=?').bind('notification-prefs:'+user).first();const stored=row?JSON.parse(row.value):{};return {...notificationDefaults,...stored,deadline:stored.deadline??stored.reminders??notificationDefaults.deadline}}
 export async function ensureNotifications(e){if(!ready.has(e.DB)){const promise=e.DB.batch([
  e.DB.prepare('CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL)'),
@@ -12,7 +13,8 @@ export async function noticeStatements(e,actor,title,body,target=null,audience='
 export async function sendDevicePush(e,subscription,payload){
  if(!e.VAPID_PUBLIC_KEY||!e.VAPID_PRIVATE_KEY)return {accepted:false,code:'configuration'};
  if(!validSubscription(subscription))return {accepted:false,code:'subscription'};
- try{const request=webpush.generateRequestDetails(subscription,JSON.stringify(payload),{TTL:payload.test?300:86400,urgency:'high',vapidDetails:{subject:'https://puntual-institucion.kolelmelajim.workers.dev',publicKey:e.VAPID_PUBLIC_KEY,privateKey:e.VAPID_PRIVATE_KEY}});
+ try{const request=webpush.generateRequestDetails(subscription,JSON.stringify(payload),{TTL:payload.test?300:86400,urgency:'high',vapidDetails:{subject:e.PUSH_CONTACT||'mailto:soporte@example.invalid',publicKey:e.VAPID_PUBLIC_KEY,privateKey:e.VAPID_PRIVATE_KEY}});
+ if(remainingBudget()<2)return {accepted:false,code:'deferred'};providerCall();
  const response=await fetch(request.endpoint,{method:'POST',headers:request.headers,body:request.body,redirect:'manual',signal:AbortSignal.timeout(10000)});
  return {accepted:response.ok,status:response.status,code:response.ok?'accepted':[404,410].includes(response.status)?'expired':[401,403].includes(response.status)?'authorization':'provider'};
  }catch(error){console.error('Fallo de transporte push:',error?.name||'Error');return {accepted:false,code:'transport'}}
