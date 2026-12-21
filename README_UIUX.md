@@ -87,3 +87,7 @@ Las pruebas de movimiento muestrean opacidad y transformación a través de foto
 ## Encabezado de acceso compacto
 
 El bloque verde móvil se redujo a unos 154px a 390px de ancho, aproximadamente la mitad de su altura anterior. Se eliminó «Tu espacio en el kolel». Se conservan el logotipo, nombre, «Bienvenido» y «Registra tu llegada y consulta tu mes». El texto ampliado sigue pudiendo aumentar la altura para no recortarse.
+
+## Sikum conectado al servidor
+
+La propuesta aislada anterior fue sustituida en producción por la integración descrita en `SIKUM.md`: documentos privados PDF/Word/Pages/texto o notas escritas, revisión, adicional por aprobación, cierre y reporte mensual. Los HTML antiguos de `review` son muestras históricas y no se usan como versión productiva.

@@ -33,3 +33,8 @@ CREATE INDEX IF NOT EXISTS passkey_expiry ON passkey_challenges(expires);
 CREATE TRIGGER IF NOT EXISTS attendance_closed_insert BEFORE INSERT ON attendance WHEN EXISTS(SELECT 1 FROM period_closures WHERE NEW.day BETWEEN start_day AND end_day) BEGIN SELECT RAISE(ABORT,'Periodo cerrado'); END;
 CREATE TRIGGER IF NOT EXISTS failure_closed_insert BEFORE INSERT ON verification_failures WHEN EXISTS(SELECT 1 FROM period_closures WHERE NEW.day BETWEEN start_day AND end_day) BEGIN SELECT RAISE(ABORT,'Periodo cerrado'); END;
 CREATE TRIGGER IF NOT EXISTS failure_closed_update BEFORE UPDATE ON verification_failures WHEN EXISTS(SELECT 1 FROM period_closures WHERE NEW.day BETWEEN start_day AND end_day) BEGIN SELECT RAISE(ABORT,'Periodo cerrado'); END;
+
+-- Private Sikum deliveries; existing installations also create these idempotently on first use.
+CREATE TABLE IF NOT EXISTS sikum_submissions(user_id TEXT NOT NULL REFERENCES staff(id),period TEXT NOT NULL,version INTEGER NOT NULL,mutation TEXT NOT NULL,kind TEXT,filename TEXT NOT NULL DEFAULT '',size INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'Sin entregar',bonus_cents INTEGER NOT NULL DEFAULT 0,submitted_at TEXT,review_at TEXT,review_note TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,period));
+CREATE TABLE IF NOT EXISTS sikum_parts(user_id TEXT NOT NULL,period TEXT NOT NULL,part INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(user_id,period,part),FOREIGN KEY(user_id,period) REFERENCES sikum_submissions(user_id,period));
+CREATE INDEX IF NOT EXISTS sikum_by_period ON sikum_submissions(period);
