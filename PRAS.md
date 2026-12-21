@@ -21,3 +21,15 @@ Una institución podrá usar una estrategia de Pras basada en entrega, puntualid
 ## Validación
 
 Suite funcional, pagos, calendario, seguridad y avisos. Casos nuevos: texto vacío, texto de un carácter, rechazo de omisión por API, ubicación obligatoria, transacción de asistencia con motivo, notificación que requiere abrir la app y aceptación compatible con cierres anteriores. Pruebas de navegador con el servidor real en memoria: cuatro tamaños, formularios Pras, envío de nota, cancelación del registro tardío sin asistencia y registro con motivo de un carácter.
+
+## Recordatorios personales y cierre del mes hebreo
+
+Los recordatorios de inicio de horario y de un minuto antes del límite son notificaciones personales al teléfono. No se insertan en la bandeja institucional y los avisos históricos de esas dos categorías dejan de aparecer en ella. Los comunicados, vacaciones, entregas y revisiones reales se conservan en la campana.
+
+Cada empleado dispone del switch «Pras al terminar el mes». El jefe configura si la institución utiliza el recordatorio y su hora desde Configuración → Reglas de Pras. El valor inicial autorizado es 12:00 p. m., en la zona horaria institucional actual (America/Mexico_City). La selección no modifica preferencias existentes de otras categorías.
+
+Se usa el último día real de cada mes hebreo, incluidos meses de 29/30 días y Adar. El mensaje solo se prepara para personas activas que aún deben entregar o corregir su Pras; se omite para entregas pendientes de revisión, aprobaciones y periodos cerrados. Utiliza las instrucciones generales de Pras, sin imponer un PDF como único formato. Al tocarlo se abre la sección Pras, sin registrar asistencia. La implementación actual declara modalidad de entrega; futuras modalidades deberán definir su propio criterio y mensaje en `pras-policy.mjs`.
+
+Las entregas a dispositivos respetan las preferencias individuales y las suscripciones privadas. Los recordatorios tienen marcadores de deduplicación separados de la bandeja; se reintentan de forma acotada ante fallos y se limpian los marcadores antiguos durante el mantenimiento diario. Los envíos por invocación están acotados. Si un ciclo del recordatorio mensual se retrasa, puede recuperarse durante el resto del último día del mes, sin repetir los que el proveedor ya aceptó. No se garantiza la presentación del aviso por un sistema operativo sin permiso, conexión o suscripción activa.
+
+Las pruebas de recordatorios utilizan transporte simulado en memoria. No envían avisos a los empleados reales.

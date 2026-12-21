@@ -38,3 +38,7 @@ CREATE TRIGGER IF NOT EXISTS failure_closed_update BEFORE UPDATE ON verification
 CREATE TABLE IF NOT EXISTS sikum_submissions(user_id TEXT NOT NULL REFERENCES staff(id),period TEXT NOT NULL,version INTEGER NOT NULL,mutation TEXT NOT NULL,kind TEXT,filename TEXT NOT NULL DEFAULT '',size INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'Sin entregar',bonus_cents INTEGER NOT NULL DEFAULT 0,submitted_at TEXT,review_at TEXT,review_note TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,period));
 CREATE TABLE IF NOT EXISTS sikum_parts(user_id TEXT NOT NULL,period TEXT NOT NULL,part INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(user_id,period,part),FOREIGN KEY(user_id,period) REFERENCES sikum_submissions(user_id,period));
 CREATE INDEX IF NOT EXISTS sikum_by_period ON sikum_submissions(period);
+
+-- Short-lived personal reminder delivery markers; never shown in the notice inbox.
+CREATE TABLE IF NOT EXISTS reminder_dispatches(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES staff(id),category TEXT NOT NULL,day TEXT NOT NULL,attempts INTEGER NOT NULL,last_attempt INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS reminder_dispatch_day ON reminder_dispatches(day);

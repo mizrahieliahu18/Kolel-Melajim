@@ -29,3 +29,9 @@ handlers.message({data:{type:'CLAIM_CHECKIN_INTENT',ticket},source:{url:'https:/
 await event('notificationclick',{action:'',notification:{data:{...clickData,tapToCheckin:false},close(){}}});assert.equal(opened.at(-1),'/?registro=1');assert.equal(posted.length,beforeTap);
 await event('notificationclick',{action:'',notification:{data:{...clickData,category:'general',tapToCheckin:true},close(){}}});assert.equal(opened.at(-1),'/?avisos=1');assert.equal(posted.length,beforeTap);
 console.log('Entrega al abrir: intención explícita, un solo uso, origen propio, toque del aviso sin POST de fondo y avisos generales de solo lectura.');
+
+await event('push',{data:{json:()=>({...payload,category:'pras',tapToCheckin:false,title:'Ya puedes subir tu Pras'})}});assert.equal(shown.at(-1).data.url,'/?pras=1');assert.equal(shown.at(-1).actions.length,0);await event('notificationclick',{action:'',notification:{data:shown.at(-1).data,close(){}}});assert.equal(opened.at(-1),'/?pras=1');assert.equal(posted.length,beforeTap);console.log('Pras abre su sección sin registrar asistencia.');
+
+const prasMessages=[];context.clients.matchAll=async()=>[{url:'https://test.example/',focus:async()=>{},postMessage:message=>prasMessages.push(message)}];await event('notificationclick',{action:'',notification:{data:{category:'pras'},close(){}}});assert.equal(prasMessages.at(-1).type,'OPEN_PRAS');assert.equal(posted.length,beforeTap);
+
+await event('push',{data:{json:()=>({...payload,category:'pras',period:'H5787-10',tapToCheckin:false})}});assert.equal(shown.at(-1).data.url,'/?pras=1&period=H5787-10');await event('notificationclick',{action:'',notification:{data:shown.at(-1).data,close(){}}});assert.equal(prasMessages.at(-1).period,'H5787-10');

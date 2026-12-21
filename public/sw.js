@@ -8,6 +8,7 @@ self.addEventListener('fetch',event=>{
  event.respondWith(fetch(event.request,{cache:'no-store'}).catch(()=>caches.match('/offline.html')));
 });
 
+function prasDestination(period){return '/?pras=1'+(/^H5[0-9]{3}-(0[1-9]|1[0-3])$/.test(period||'')?'&period='+encodeURIComponent(period):'')}
 async function currentAccount(){try{const response=await fetch('/api/me',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(5000)});return response.ok?await response.json():null}catch{return null}}
 // A notification tap hands off a short-lived, single-use intent through this worker.
 const checkinIntents=new Map();
@@ -15,7 +16,7 @@ function queueCheckinIntent(intent){for(const [key,value] of checkinIntents)if(v
 async function openDestination(url,intent=null){
  const destination=new URL(url,self.location.origin),ticket=intent?queueCheckinIntent(intent):'';if(ticket)destination.searchParams.set('registro_aviso',ticket);
  const target=destination.pathname+destination.search,windows=await clients.matchAll({type:'window',includeUncontrolled:true}),windowClient=windows.find(c=>new URL(c.url).origin===self.location.origin);
- const message={type:destination.searchParams.has('registro')?'OPEN_CHECKIN':'OPEN_NOTICES',askLateReason:destination.searchParams.has('demora'),...(ticket?{ticket}:{})};
+ const message={type:destination.searchParams.has('registro')?'OPEN_CHECKIN':destination.searchParams.has('pras')?'OPEN_PRAS':'OPEN_NOTICES',period:destination.searchParams.get('period'),askLateReason:destination.searchParams.has('demora'),...(ticket?{ticket}:{})};
  if(windowClient){await windowClient.focus();windowClient.postMessage(message)}else{const opened=await clients.openWindow(target);if(opened&&ticket)opened.postMessage(message)}
 }
 self.addEventListener('message',event=>{
@@ -29,12 +30,12 @@ const notificationIcon='/icon-192.png?v=logo2';
 self.addEventListener('push',event=>{event.waitUntil((async()=>{
  let n={};try{n=event.data.json()||{}}catch{}
  if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Kolel Melajim: este teléfono recibió la prueba.',icon:notificationIcon,tag:'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
- const me=await currentAccount(),matching=me?.user?.id===n.user,url=['reminders','deadline'].includes(n.category)?'/?registro=1':'/?avisos=1';
+ const me=await currentAccount(),matching=me?.user?.id===n.user,url=['reminders','deadline'].includes(n.category)?'/?registro=1':n.category==='pras'?prasDestination(n.period):'/?avisos=1';
  const actions=matching&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrarme'}]:[];
- await self.registration.showNotification(matching?n.title:'Kolel Melajim',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:'notice-'+n.id,actions,data:{url,id:n.id,user:n.user,day:n.day,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
+ await self.registration.showNotification(matching?n.title:'Kolel Melajim',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:'notice-'+n.id,actions,data:{url,id:n.id,user:n.user,day:n.day,period:n.period,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
 })())});
 self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil((async()=>{
- const data=event.notification.data||{},url=['reminders','deadline'].includes(data.category)?'/?registro=1':'/?avisos=1';
+ const data=event.notification.data||{},url=['reminders','deadline'].includes(data.category)?'/?registro=1':data.category==='pras'?prasDestination(data.period):'/?avisos=1';
  if(event.action==='checkin'&&['reminders','deadline'].includes(data.category)){
   const me=await currentAccount();if(!me||me.user.id!==data.user||me.today!==data.day){await openDestination('/?registro=1');return}
   if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}

@@ -1,6 +1,6 @@
 import webpush from 'web-push';
 const ready=new WeakMap();
-export const notificationDefaults={general:true,vacations:true,incidents:true,reminders:true,deadline:true};
+export const notificationDefaults={general:true,vacations:true,incidents:true,reminders:true,deadline:true,pras:true};
 export async function notificationPreferences(e,user){const row=await e.DB.prepare('SELECT value FROM settings WHERE key=?').bind('notification-prefs:'+user).first();const stored=row?JSON.parse(row.value):{};return {...notificationDefaults,...stored,deadline:stored.deadline??stored.reminders??notificationDefaults.deadline}}
 export async function ensureNotifications(e){if(!ready.has(e.DB)){const promise=e.DB.batch([
  e.DB.prepare('CREATE TABLE IF NOT EXISTS notices(id TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL)'),
@@ -22,4 +22,20 @@ export async function deliverNotice(e,id){
  const n=await e.DB.prepare('SELECT * FROM notices WHERE id=?').bind(id).first();if(!n)return;const category=(await e.DB.prepare('SELECT value FROM settings WHERE key=?').bind('notice-category:'+id).first())?.value||'general';
  const {results}=await e.DB.prepare('SELECT p.* FROM push_subscriptions p JOIN notice_recipients r ON r.user_id=p.user_id JOIN staff s ON s.id=p.user_id WHERE r.notice_id=? AND s.active=1').bind(id).all();
  for(const s of results){try{if((await notificationPreferences(e,s.user_id))[category]===false)continue;const subscription=JSON.parse(s.subscription);if(!validSubscription(subscription))continue;const result=await sendDevicePush(e,subscription,{id,title:n.title,body:n.body,user:s.user_id,category,...(['reminders','deadline'].includes(category)?{day:id.slice(-10),tapToCheckin:true}:{})});if(result.code==='expired')await e.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint=?').bind(s.endpoint).run();else if(!result.accepted)console.error('Entrega push no aceptada:',result.code,result.status||0)}catch{console.error('Entrega push pendiente; aviso conservado en la app')}}
+}
+
+// Personal reminders use short-lived delivery markers, never the institutional inbox.
+const remindersReady=new WeakMap();
+export async function ensurePersonalReminders(e){if(!remindersReady.has(e.DB)){const pending=e.DB.batch([
+ e.DB.prepare('CREATE TABLE IF NOT EXISTS reminder_dispatches(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES staff(id),category TEXT NOT NULL,day TEXT NOT NULL,attempts INTEGER NOT NULL,last_attempt INTEGER NOT NULL,delivered INTEGER NOT NULL DEFAULT 0)'),
+ e.DB.prepare('CREATE INDEX IF NOT EXISTS reminder_dispatch_day ON reminder_dispatches(day)')
+]);remindersReady.set(e.DB,pending);pending.catch(()=>remindersReady.delete(e.DB))}await remindersReady.get(e.DB)}
+export async function deliverPersonalReminder(e,notice,subscriptions,preferences){
+ if(preferences[notice.category]===false)return;
+ const now=Date.now(),claim=await e.DB.prepare('INSERT INTO reminder_dispatches VALUES(?,?,?,?,1,?,0) ON CONFLICT(id) DO UPDATE SET attempts=attempts+1,last_attempt=excluded.last_attempt WHERE delivered=0 AND attempts<3 AND last_attempt<=? RETURNING id').bind(notice.id,notice.user,notice.category,notice.day,now,now-60000).first();if(!claim)return;
+ let accepted=false;
+ for(const stored of subscriptions){let subscription;try{subscription=JSON.parse(stored.subscription)}catch{continue}if(!validSubscription(subscription))continue;
+  const result=await sendDevicePush(e,subscription,notice);if(result.accepted)accepted=true;else if(result.code==='expired')await e.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?').bind(stored.endpoint,notice.user).run();
+ }
+ if(accepted)await e.DB.prepare('UPDATE reminder_dispatches SET delivered=1 WHERE id=?').bind(notice.id).run();
 }

@@ -1,7 +1,7 @@
-import {prasPolicy} from './pras-policy.mjs';
+import {prasPolicy,prasReminderMessage} from './pras-policy.mjs';
 import {handlePras,sikumRows,sikumPayment} from './sikum.mjs';
 import {expandPaidDays,makePaidVersion,updatePaidVersions} from './paid-repeat.mjs';
-import {sendDevicePush,ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
+import {sendDevicePush,ensurePersonalReminders,deliverPersonalReminder,ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
 import {pdfReport} from './pdf-report.mjs';
 import {createHmac} from 'node:crypto';
 import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
@@ -287,7 +287,7 @@ async function api(r,e,ctx){
  }
  if(p==='/api/notifications'&&m==='GET'){
   await ensureNotifications(e);
-  const notices=a.role==='admin'?await all(e,'SELECT n.*,CASE WHEN r.user_id IS NULL THEN n.created_at ELSE r.read_at END read_at,(SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n LEFT JOIN notice_recipients r ON r.notice_id=n.id AND r.user_id=? WHERE NOT EXISTS(SELECT 1 FROM notice_dismissals d WHERE d.user_id=? AND d.notice_id=n.id) ORDER BY n.created_at DESC LIMIT 50',a.id,a.id):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? AND NOT EXISTS(SELECT 1 FROM notice_dismissals d WHERE d.user_id=r.user_id AND d.notice_id=n.id) ORDER BY n.created_at DESC LIMIT 50',a.id);
+  const notices=a.role==='admin'?await all(e,'SELECT n.*,CASE WHEN r.user_id IS NULL THEN n.created_at ELSE r.read_at END read_at,(SELECT COUNT(*) FROM notice_recipients WHERE notice_id=n.id) recipients FROM notices n LEFT JOIN notice_recipients r ON r.notice_id=n.id AND r.user_id=? WHERE NOT EXISTS(SELECT 1 FROM settings c WHERE c.key=\'notice-category:\'||n.id AND c.value IN (\'reminders\',\'deadline\')) AND NOT EXISTS(SELECT 1 FROM notice_dismissals d WHERE d.user_id=? AND d.notice_id=n.id) ORDER BY n.created_at DESC LIMIT 50',a.id,a.id):await all(e,'SELECT n.id,n.title,n.body,n.created_at,r.read_at FROM notices n JOIN notice_recipients r ON r.notice_id=n.id WHERE r.user_id=? AND NOT EXISTS(SELECT 1 FROM settings c WHERE c.key=\'notice-category:\'||n.id AND c.value IN (\'reminders\',\'deadline\')) AND NOT EXISTS(SELECT 1 FROM notice_dismissals d WHERE d.user_id=r.user_id AND d.notice_id=n.id) ORDER BY n.created_at DESC LIMIT 50',a.id);
   return json({notices,publicKey:e.VAPID_PUBLIC_KEY||''});
  }
  if(p==='/api/notifications/read'&&m==='POST'){
@@ -335,7 +335,7 @@ async function api(r,e,ctx){
  }
  if(p==='/api/push/unsubscribe'&&m==='POST'){await ensureNotifications(e);await run(e,'DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?',String(b.endpoint||''),a.id);return json({ok:true})}
  if(p==='/api/pras-policy'&&m==='GET')return json(await prasPolicy(e));
- if(p==='/api/pras-policy'&&m==='POST'){if(a.role!=='admin')return fail('Solo el jefe puede cambiar las reglas.',403);const instructions=typeof b.instructions==='string'?b.instructions.trim():'';if(!instructions||instructions.length>1200)return fail('Escribe las reglas (hasta 1,200 caracteres).',400,'instructions');await e.DB.batch([q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','pras-policy',JSON.stringify({instructions})),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Reglas de Pras','institución',instructions)]);return json({ok:true})}
+ if(p==='/api/pras-policy'&&m==='POST'){if(a.role!=='admin')return fail('Solo el jefe puede cambiar las reglas.',403);const instructions=typeof b.instructions==='string'?b.instructions.trim():'';if(!instructions||instructions.length>1200)return fail('Escribe las reglas (hasta 1,200 caracteres).',400,'instructions');const previous=await prasPolicy(e),reminder_time=b.reminder_time??previous.reminder_time,reminder_enabled=b.reminder_enabled??previous.reminder_enabled;if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(reminder_time)||typeof reminder_enabled!=='boolean')return fail('Revisa el horario del recordatorio.',400,'reminder_time');await e.DB.batch([q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','pras-policy',JSON.stringify({instructions,reminder_time,reminder_enabled})),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Reglas de Pras','institución',instructions)]);return json({ok:true})}
  if(p==='/api/me'&&m==='GET'){
   const now=local(),p=resolvePeriod(u.searchParams,now.day);if(!p)return fail('Mes inválido');
   const frozen=await closure(e,p),recs=frozen?[]:await all(e,'SELECT * FROM attendance WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end);
@@ -598,18 +598,30 @@ async function api(r,e,ctx){
  return fail('No encontrado',404);
 }
 export async function remindArrivals(e){
- const now=local(),minute=Number(now.time.slice(0,2))*60+Number(now.time.slice(3,5));await ensureNotifications(e);
- const people=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history FROM staff WHERE role='employee' AND active=1 AND EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=staff.id)");
- const policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),deliveries=[];
+ const now=local(),minute=min(now.time);await ensureNotifications(e);await ensurePersonalReminders(e);
+ if(minute===0)await run(e,'DELETE FROM reminder_dispatches WHERE day<?',civil(Math.floor(Date.parse(now.day+'T12:00:00Z')/86400000)-7));
+ const people=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history,(SELECT value FROM settings WHERE key='notification-prefs:'||staff.id) notification_prefs FROM staff WHERE role='employee' AND active=1 AND EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=staff.id)");
+ if(!people.length)return;
+ const subscriptions=await all(e,'SELECT p.* FROM push_subscriptions p JOIN staff s ON s.id=p.user_id WHERE s.active=1'),registered=new Set((await all(e,'SELECT user_id FROM attendance WHERE day=?',now.day)).map(x=>x.user_id));
+ const policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),period=hebrewPeriod(toHebrew(now.day).id),policy=await prasPolicy(e),prasMinute=min(policy.reminder_time),prasDue=policy.reminder_enabled&&period.end===now.day&&minute>=prasMinute;
+ const prasItems=prasDue?await sikumRows(e,period.id):[],prasClosed=prasDue&&!!await one(e,'SELECT 1 FROM period_closures WHERE period=?',period.id),deliveries=[];
  for(const user of people){
-  if(now.day<user.start_day||now.day<user.tracking_start||dayException(user,now.day,exceptions,policies)||await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',user.id,now.day))continue;
-  const preferences=await notificationPreferences(e,user.id),schedule=workSchedule(user,now.day,schedules),entry=Number(schedule.entry.slice(0,2))*60+Number(schedule.entry.slice(3,5)),limit=entry+schedule.grace,warning=limit-1;
-  const combined=warning===entry&&preferences.reminders&&preferences.deadline;
-  const candidates=[];
-  if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<3)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Toca este aviso para registrar tu llegada al estar en la institución.'});
-  if(preferences.deadline&&minute===warning)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:'Falta un minuto para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Toca este aviso para registrarte si ya estás en la institución.'});
-  for(const candidate of candidates){if(await one(e,'SELECT 1 FROM notices WHERE id=?',candidate.id))continue;const notice=await noticeStatements(e,'system',candidate.title,candidate.body,user.id,'employee',candidate.category,candidate.id);await e.DB.batch(notice.statements);deliveries.push(deliverNotice(e,notice.id))}
+  if(now.day<user.start_day)continue;
+  const saved=user.notification_prefs?JSON.parse(user.notification_prefs):{},preferences={...notificationDefaults,...saved,deadline:saved.deadline??saved.reminders??notificationDefaults.deadline},candidates=[];
+  if(prasDue&&!prasClosed&&preferences.pras){const message=prasReminderMessage(policy,prasItems.find(x=>x.user_id===user.id),period);if(message)candidates.push({id:'pras:'+user.id+':'+period.id,category:'pras',period:period.id,...message})}
+  if(now.day>=user.tracking_start&&!dayException(user,now.day,exceptions,policies)&&!registered.has(user.id)){
+   const schedule=workSchedule(user,now.day,schedules),entry=min(schedule.entry),limit=entry+schedule.grace,warning=limit-1,combined=warning===entry&&preferences.reminders&&preferences.deadline;
+   if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<3)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Toca este aviso para registrar tu llegada al estar en la institución.',tapToCheckin:true});
+   if(preferences.deadline&&minute===warning)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:'Falta un minuto para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Toca este aviso para registrarte si ya estás en la institución.',tapToCheckin:true});
+  }
+  for(const candidate of candidates)deliveries.push({notice:{...candidate,user:user.id,day:now.day},subscriptions:subscriptions.filter(x=>x.user_id===user.id),preferences});
  }
- await Promise.allSettled(deliveries);
+ if(!deliveries.length)return;
+ const candidateIds=deliveries.slice(0,80).map(item=>item.notice.id);
+ const prior=new Map((await all(e,'SELECT id,delivered,attempts,last_attempt FROM reminder_dispatches WHERE day=? UNION ALL SELECT id,1 AS delivered,1 AS attempts,0 AS last_attempt FROM notices WHERE id IN ('+candidateIds.map(()=>'?').join(',')+')',now.day,...candidateIds)).map(row=>[row.id,row]));
+ const eligible=deliveries.filter(item=>{const row=prior.get(item.notice.id);return !row||!row.delivered&&row.attempts<3&&row.last_attempt<=Date.now()-60000});
+ const rank=item=>item.notice.category==='deadline'?0:prior.has(item.notice.id)?3:item.notice.category==='reminders'?1:2;eligible.sort((a,b)=>rank(a)-rank(b));
+ // Bound sends per invocation to keep D1/provider calls within the free worker budget.
+ await Promise.allSettled(eligible.slice(0,10).map(item=>deliverPersonalReminder(e,item.notice,item.subscriptions,item.preferences)));
 }
 export default {scheduled(event,e,ctx){ctx.waitUntil(remindArrivals(e))},async fetch(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}};
