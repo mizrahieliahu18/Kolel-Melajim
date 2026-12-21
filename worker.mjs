@@ -1,3 +1,4 @@
+import {onboardingAPI} from './onboarding.mjs';
 import {currentInstitution,institution,validateInstitution,withInstitution,institutionDay,activePeriod,anyPeriod,institutionPeriods,nextPeriod,themeCSS} from './institution.mjs';
 import {customNoticeAPI,runCustomNotices} from './custom-notices.mjs';
 import {prasPolicy,prasReminderMessage,validatePrasPolicy} from './pras-policy.mjs';
@@ -180,7 +181,8 @@ async function api(r,e,ctx){
  if(m!=='GET'&&r.headers.get('origin')!==u.origin)return fail('Origen no autorizado',403);
  if(!e.CODE_SECRET||e.CODE_SECRET.length<32)return fail('Configuración del servidor pendiente',503);
  if(p==='/api/sikum'||p.startsWith('/api/sikum/')){if(!currentInstitution().modules.pras)return fail('Pras no está habilitado en esta institución.',403);const a=await current(e,r);if(!a)return fail('Inicia sesión',401);const parsed=m==='POST'?await bodyJSON(r,p==='/api/sikum/submit'?5700000:4096):{data:null};if(parsed.error)return parsed.error;return handlePras(r,e,a,parsed.data,{day:local().day,json,fail,security:SECURITY,throttle,ctx,getAwardData:awardData})}
- const parsed=m==='POST'?await bodyJSON(r,p==='/api/branding'?1100000:p.startsWith('/api/passkey/')?32000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
+ const parsed=m==='POST'?await bodyJSON(r,['/api/branding','/api/onboarding'].includes(p)?1100000:p.startsWith('/api/passkey/')?32000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
+ if(p==='/api/enrollment-status'&&m==='GET')return json({available:(await setting(e,'onboarding'))==='{"pending":true}'&&!(await one(e,'SELECT 1 FROM staff LIMIT 1'))});
  if(p==='/api/branding'&&m==='GET')return json(await branding(e));
  if(p==='/api/setup-info'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
@@ -200,6 +202,7 @@ async function api(r,e,ctx){
   const result=await one(e,"INSERT INTO staff(id,username,name,role,password) SELECT 'admin','admin','Administrador','admin',? WHERE NOT EXISTS(SELECT 1 FROM staff) RETURNING id",hash);
   if(!result)return fail('Ya configurado',409);
   await run(e,"INSERT INTO settings VALUES('branding',?) ON CONFLICT(key) DO NOTHING",JSON.stringify({name:'Kolel Melajim',logo:'/brand-icon.svg'}));
+  if((await setting(e,'onboarding'))==='{"pending":true}')return createSession(e,await one(e,"SELECT * FROM staff WHERE id='admin'"));
   return json({ok:true});
  }
  if(p==='/api/bootstrap'&&m==='POST'){
@@ -258,6 +261,7 @@ async function api(r,e,ctx){
   return json({user:person(a)},200,{'set-cookie':cookie(t,age)});
  }
  const a=await current(e,r);if(!a)return fail('Inicia sesión',401);
+ if(p==='/api/onboarding')return onboardingAPI(r,e,a,b,{json,fail});
  if(p==='/api/institution'&&m==='GET')return json(currentInstitution());
  if(p==='/api/institution'&&m==='POST'){
   if(a.role!=='admin')return fail('Solo el administrador puede configurar la institución.',403);
@@ -379,7 +383,7 @@ async function api(r,e,ctx){
   const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
   const awardPolicy=await prasPolicy(e,p.id);
   const myPras=a.role==='employee'&&!frozen&&currentInstitution().modules.pras?(await sikumRows(e,p.id,a.id))[0]:null;
-  return json({pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  return json({onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);
@@ -665,6 +669,7 @@ async function serveRequest(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('
 
 export default {
  scheduled(event,e,ctx){ctx.waitUntil(withInstitution(e,async scoped=>{
+  if((await setting(scoped,'onboarding'))==='{"pending":true}')return;
   await remindArrivals(scoped);
   let shared;
   await runCustomNotices(scoped,{scheduleFor:async user=>{

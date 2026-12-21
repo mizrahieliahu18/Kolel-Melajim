@@ -6,3 +6,5 @@ instalaciones/
 .dev.vars*
 *.log
 *.xlsx
+
+entrega-*/

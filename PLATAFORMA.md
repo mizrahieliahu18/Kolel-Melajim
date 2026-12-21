@@ -4,7 +4,7 @@ Versión preparada el 21 de diciembre de 2026. Código en la rama `plataforma/in
 
 ## Cómo funciona
 
-Cada institución tiene su propio enlace, Worker, base D1, administrador y credenciales. Todas utilizan el mismo código. Un usuario o sesión de una institución no permite entrar en otra. Esta versión automatiza instalaciones independientes; todavía no incluye una página pública de contratación ni un panel central para administrar clientes.
+Cada institución tiene su propio enlace, Worker, base D1, administrador y credenciales. Todas utilizan el mismo código. Un usuario o sesión de una institución no permite entrar en otra. Esta versión automatiza instalaciones independientes. El portal de alta autónoma y su asistente se documentan en ALTA_AUTONOMA.md; trabajan con cupos preparados y no incluyen contratación/cobro ni un panel comercial central.
 
 | Configuración | Opciones incluidas |
 | --- | --- |

@@ -71,4 +71,4 @@ function passwordEyes(){document.querySelectorAll('input[type=password]').forEac
 
 passwordEyes();
 
-const activationFragment=new URLSearchParams(location.hash.slice(1));const activationToken=activationFragment.get('activar');if(activationToken){const input=document.querySelector('#unlock [name=secret]');if(input){input.value=activationToken;history.replaceState(history.state,'',location.pathname);document.querySelector('#unlock').requestSubmit()}}
+const activationFragment=new URLSearchParams(location.hash.slice(1));if(activationFragment.get('nombre')){try{sessionStorage.setItem('altaNombre',activationFragment.get('nombre').slice(0,80))}catch{}}const activationToken=activationFragment.get('activar');if(activationToken){const input=document.querySelector('#unlock [name=secret]');if(input){input.value=activationToken;history.replaceState(history.state,'',location.pathname);document.querySelector('#unlock').requestSubmit()}}
