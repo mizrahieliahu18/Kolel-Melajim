@@ -58,3 +58,5 @@ jobs:
 # Credencial dedicada al portal; no modifica el token de Kolel.
 
 # Comprobación de cupos desde el aprovisionador autenticado.
+
+# Esperar propagación y retomar cupos preparados sin republicarlos.

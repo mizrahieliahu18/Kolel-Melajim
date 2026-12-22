@@ -14,8 +14,9 @@ export function recovery(account,scope,key=process.env.PORTAL_MASTER_KEY){
 export async function guardWorker(account,worker,expected){
  if(!process.env.CLOUDFLARE_API_TOKEN)throw Error('La recuperación requiere CLOUDFLARE_API_TOKEN.');
  const response=await fetch('https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/scripts/'+worker+'/settings',{headers:{Authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN},signal:AbortSignal.timeout(15000),redirect:'error'});
- if(response.status===404)return;
+ if(response.status===404)return false;
  if(!response.ok)throw Error('No se pudo comprobar la propiedad del Worker.');
  const data=await response.json();
  if(!data.success||!expected||!data.result?.bindings?.some(b=>b.name==='DB'&&b.type==='d1'&&(b.database_id||b.id)===expected))throw Error('Se bloqueó un Worker que no corresponde a la base recuperada.');
+ return true;
 }

@@ -1,6 +1,17 @@
 #!/usr/bin/env node
 import {readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';import {execFileSync} from 'node:child_process';import {randomBytes} from 'node:crypto';import {recovery,guardWorker} from './recovery.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),args=process.argv.slice(2),publish=args.includes('--publicar'),configPath=args[args.indexOf('--config')+1],capacity=Number(args.includes('--cupos')?args[args.indexOf('--cupos')+1]:2);
+async function waitReady(url){
+ let last='sin respuesta';
+ for(let attempt=0;attempt<12;attempt++){
+  try{const r=await fetch(url+'/api/enrollment-status',{redirect:'error',signal:AbortSignal.timeout(10000)});last='HTTP '+r.status;
+   if(r.ok){const b=await r.json();if(b.available===true)return true;if(b.available===false)throw Error('El cupo ya no está disponible.')}
+   else{const body=await r.text();if(body.includes('Configuración del servidor pendiente'))last+=' · claves en propagación';else if(/cloudflare/i.test(body))last+=' · respuesta de Cloudflare';}
+  }catch(e){if(e.message==='El cupo ya no está disponible.')throw e;last='conexión o respuesta inválida'}
+  if(attempt<11)await new Promise(resolve=>setTimeout(resolve,5000));
+ }
+ throw Error('El cupo no confirmó disponibilidad ('+last+') tras esperar la propagación.');
+}
 try{
  if(!args.includes('--config')||!configPath||!Number.isInteger(capacity)||capacity<0||capacity>5)throw Error('Usa --config ejemplos/portal.json y --cupos de 0 a 5. Añade --publicar solo al habilitarlo.');
  const input=JSON.parse(readFileSync(path.resolve(configPath),'utf8')),slug=input.slug;if(!/^[a-z0-9][a-z0-9-]{2,35}$/.test(slug||''))throw Error('Revisa el slug del portal.');
@@ -33,6 +44,26 @@ try{
  }
  const output=run(['deploy']);run(['secret','bulk'],{input:JSON.stringify({PORTAL_OPERATOR_KEY:state.operatorKey,PORTAL_VAULT_KEY:state.vaultKey,TURNSTILE_SECRET:process.env.TURNSTILE_SECRET})});state.url=output.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/gi)?.find(x=>x.includes(workerName+'.'))||state.url;if(!state.url)throw Error('No se encontró el enlace del portal. Revisa el Worker antes de repetir.');save();
  while(state.slots.length<capacity){const id='alta-'+randomBytes(6).toString('hex');state.slots.push({id,uploaded:false});save()}
- for(const slot of state.slots){if(slot.uploaded)continue;const slotFile=path.join(folder,slot.id+'.json');writeFileSync(slotFile,JSON.stringify({slug:slot.id,name:'Tu institución',contact:input.contact,onboarding:true,settings:{calendar:'civil',holidays:'none',workdays:'1,2,3,4,5'}}));try{execFileSync(process.execPath,[path.join(root,'tools/institucion.mjs'),'--config',slotFile,'--publicar'],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account},maxBuffer:16*1024*1024})}catch(error){const safe=String(error.stderr||'').match(/Wrangler: (?:d1 (?:list|create|execute)|deploy|secret) · (?:permisos o autenticación|argumentos o configuración|cuota|recurso no encontrado|conexión|detalle protegido)(?: · código \d{3,6})?/);throw Error('No se pudo preparar un cupo'+(safe?' · '+safe[0]:'')+'.')}const installed=JSON.parse(readFileSync(path.join(root,'instalaciones',slot.id,'estado-privado.json'),'utf8')),statusResponse=await fetch(installed.url+'/api/enrollment-status',{redirect:'error',signal:AbortSignal.timeout(15000)});if(!statusResponse.ok||!(await statusResponse.json()).available)throw Error('El cupo no confirmó disponibilidad (HTTP '+statusResponse.status+').');const response=await fetch(state.url+'/api/operator/spaces',{method:'POST',headers:{Authorization:'Bearer '+state.operatorKey,'Content-Type':'application/json'},body:JSON.stringify({id:slot.id,url:installed.url,secret:installed.secrets.SETUP_SECRET,prepared:true}),redirect:'error',signal:AbortSignal.timeout(15000)});if(!response.ok)throw Error('No se pudo registrar un cupo (HTTP '+response.status+'). Se puede retomar sin cambiar sus claves.');slot.uploaded=true;save()}
+ for(const slot of state.slots){
+  if(slot.uploaded)continue;
+  let installed=null;
+  // A previously deployed unclaimed slot can be recovered without publishing it again.
+  if(recover){
+   const worker='institucion-'+slot.id,derived=recovery(account,worker),db=existing.find(x=>x.name===worker+'-'+derived.dbSuffix);
+   if(db&&await guardWorker(account,worker,db.uuid)){
+    const url='https://'+worker+'.'+input.space_suffix;
+    try{const response=await fetch(url+'/api/enrollment-status',{redirect:'error',signal:AbortSignal.timeout(10000)});if(response.ok&&(await response.json()).available===true)installed={url,secrets:derived.secrets()}}catch{}
+   }
+  }
+  if(!installed){
+   const slotFile=path.join(folder,slot.id+'.json');writeFileSync(slotFile,JSON.stringify({slug:slot.id,name:'Tu institución',contact:input.contact,onboarding:true,settings:{calendar:'civil',holidays:'none',workdays:'1,2,3,4,5'}}));
+   try{execFileSync(process.execPath,[path.join(root,'tools/institucion.mjs'),'--config',slotFile,'--publicar'],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,CLOUDFLARE_ACCOUNT_ID:account},maxBuffer:16*1024*1024})}catch(error){const safe=String(error.stderr||'').match(/Wrangler: (?:d1 (?:list|create|execute)|deploy|secret) · (?:permisos o autenticación|argumentos o configuración|cuota|recurso no encontrado|conexión|detalle protegido)(?: · código \d{3,6})?/);throw Error('No se pudo preparar un cupo'+(safe?' · '+safe[0]:'')+'.')}
+   installed=JSON.parse(readFileSync(path.join(root,'instalaciones',slot.id,'estado-privado.json'),'utf8'));await waitReady(installed.url);
+  }
+  const response=await fetch(state.url+'/api/operator/spaces',{method:'POST',headers:{Authorization:'Bearer '+state.operatorKey,'Content-Type':'application/json'},body:JSON.stringify({id:slot.id,url:installed.url,secret:installed.secrets.SETUP_SECRET,prepared:true}),redirect:'error',signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error('No se pudo registrar un cupo (HTTP '+response.status+'). Se puede retomar sin cambiar sus claves.');
+  slot.uploaded=true;save();
+ }
+
  console.log('Portal publicado: '+state.url+'\nEspacios preparados: '+state.slots.filter(x=>x.uploaded).length+'. Las instituciones se configuran desde ese enlace; no reciben tokens.');
 }catch(error){console.error('No se completó: '+(error.status!==undefined?'Falló una operación de publicación. Revisa los recursos antes de repetir; no se imprimen credenciales.':error.message||'error'));process.exitCode=1}
