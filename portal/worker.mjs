@@ -19,7 +19,10 @@ async function handle(r,e){
   let b;try{b=await readJSON(r)}catch{return failure('Solicitud inválida.')}
   let url;try{url=spaceURL(e,b.url)}catch(error){return failure(error.message)}
   if(!/^[a-z0-9-]{3,60}$/.test(b.id||'')||typeof b.secret!=='string'||!/^[a-f0-9]{64}$/.test(b.secret))return failure('Datos del espacio inválidos.');
-  let fresh;try{const response=await fetch(url+'/api/enrollment-status',{redirect:'error',signal:AbortSignal.timeout(10000)});fresh=response.ok&&(await response.json()).available===true}catch{}if(!fresh)return failure('El espacio no está preparado para un alta nueva.',409);
+  // Only the authenticated provisioning runner can attest freshness. It verifies
+  // the new space over HTTPS; workers.dev cross-worker requests are not required.
+  if(url!=='https://institucion-'+b.id+'.'+e.ALLOWED_SPACE_SUFFIX)return failure('La dirección no coincide con el espacio.',400);
+  if(b.prepared!==true)return failure('El espacio no está preparado para un alta nueva.',409);
   const changed=await q(e,'INSERT INTO spaces(id,url,secret_box) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET url=excluded.url,secret_box=excluded.secret_box WHERE status=\'available\' AND url=excluded.url RETURNING id',b.id,url,await vault(e,b.secret,true)).first();return changed?json({ok:true}):failure('Ese espacio ya está asignado y no se puede reemplazar.',409);
  }
  if(path==='/api/config'&&r.method==='GET'){

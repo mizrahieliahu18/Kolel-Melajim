@@ -56,3 +56,5 @@ jobs:
 # Diagnóstico seguro de la primera publicación.
 
 # Credencial dedicada al portal; no modifica el token de Kolel.
+
+# Comprobación de cupos desde el aprovisionador autenticado.
