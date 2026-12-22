@@ -1,3 +1,4 @@
+import {sederAPI,sederDirectory,sederLink,scopedSeder,availableSeders,sederPras,sederGroup} from './seders.mjs';
 import {onboardingAPI} from './onboarding.mjs';
 import {currentInstitution,institution,validateInstitution,withInstitution,institutionDay,activePeriod,anyPeriod,institutionPeriods,nextPeriod,themeCSS} from './institution.mjs';
 import {customNoticeAPI,runCustomNotices} from './custom-notices.mjs';
@@ -180,7 +181,7 @@ async function api(r,e,ctx){
  if(!['GET','POST'].includes(m))return fail('Método no autorizado',405);
  if(m!=='GET'&&r.headers.get('origin')!==u.origin)return fail('Origen no autorizado',403);
  if(!e.CODE_SECRET||e.CODE_SECRET.length<32)return fail('Configuración del servidor pendiente',503);
- if(p==='/api/sikum'||p.startsWith('/api/sikum/')){if(!currentInstitution().modules.pras)return fail('Pras no está habilitado en esta institución.',403);const a=await current(e,r);if(!a)return fail('Inicia sesión',401);const parsed=m==='POST'?await bodyJSON(r,p==='/api/sikum/submit'?5700000:4096):{data:null};if(parsed.error)return parsed.error;return handlePras(r,e,a,parsed.data,{day:local().day,json,fail,security:SECURITY,throttle,ctx,getAwardData:awardData})}
+ if(p==='/api/sikum'||p.startsWith('/api/sikum/')){if(!currentInstitution().modules.pras)return fail('Pras no está habilitado en esta institución.',403);const account=await current(e,r);if(!account)return fail('Inicia sesión',401);const a=await scopedSeder(e,account,u.searchParams.get('seder'));if(!a)return fail('Seder no disponible',403);const parsed=m==='POST'?await bodyJSON(r,p==='/api/sikum/submit'?5700000:4096):{data:null};if(parsed.error)return parsed.error;return handlePras(r,e,a,parsed.data,{day:local().day,json,fail,security:SECURITY,throttle,ctx,getAwardData:awardData})}
  const parsed=m==='POST'?await bodyJSON(r,['/api/branding','/api/onboarding'].includes(p)?1100000:p.startsWith('/api/passkey/')?32000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
  if(p==='/api/enrollment-status'&&m==='GET')return json({available:(await setting(e,'onboarding'))==='{"pending":true}'&&!(await one(e,'SELECT 1 FROM staff LIMIT 1'))});
  if(p==='/api/branding'&&m==='GET')return json(await branding(e));
@@ -260,7 +261,10 @@ async function api(r,e,ctx){
   await e.DB.batch([q(e,'DELETE FROM attempts WHERE updated<?',now-86400000),q(e,'DELETE FROM sessions WHERE expires<=?',now),q(e,'INSERT INTO sessions VALUES(?,?,?,?,?)',await sha(t),a.id,now+age*1000,now,await version(e,a.role))]);
   return json({user:person(a)},200,{'set-cookie':cookie(t,age)});
  }
- const a=await current(e,r);if(!a)return fail('Inicia sesión',401);
+ const account=await current(e,r);if(!account)return fail('Inicia sesión',401);
+ const a=['/api/me','/api/checkin','/api/location-check','/api/incidents'].includes(p)?await scopedSeder(e,account,u.searchParams.get('seder')):account;
+ if(!a)return fail('Seder no disponible',403);
+ if(p==='/api/seders')return sederAPI(r,e,a,b,{json,fail,today:local().day});
  if(p==='/api/onboarding')return onboardingAPI(r,e,a,b,{json,fail});
  if(p==='/api/institution'&&m==='GET')return json(currentInstitution());
  if(p==='/api/institution'&&m==='POST'){
@@ -381,9 +385,9 @@ async function api(r,e,ctx){
   const rows=frozen?(frozenUser?.rows||[]):annotatedRows(a,recs,await all(e,'SELECT * FROM verification_failures WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end),p,now.day,exceptions,policies,schedules,await incidentFor(e,p,a.id));
   const todayEx=now.day<a.start_day?{status:'Aún no inicia',reason:'Inicio laboral: '+a.start_day}:dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),policies);
   const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
-  const awardPolicy=await prasPolicy(e,p.id);
+  const awardPolicy=a.role==='employee'?sederPras(await sederDirectory(e),a.id,await prasPolicy(e,p.id),p.start):await prasPolicy(e,p.id);
   const myPras=a.role==='employee'&&!frozen&&currentInstitution().modules.pras?(await sikumRows(e,p.id,a.id))[0]:null;
-  return json({institutionName:(await branding(e)).name,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  return json({accountId:account.id,sedarim:a.role==='employee'?await availableSeders(e,account):[],institutionName:(await branding(e)).name,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);
@@ -483,11 +487,11 @@ async function api(r,e,ctx){
  if(p==='/api/staff/edit'&&m==='POST'){
   const id=String(b.id||''),target=await one(e,"SELECT * FROM staff WHERE id=? AND role='employee' AND active=1",id);
   if(!target)return fail('Empleado no disponible',404);
-  const today=local().day,name=String(b.name||'').trim(),username=String(b.username||'').trim().replace(/ +/g,' ').toLowerCase(),start=b.start_day||target.start_day;
+  const shadow=target.username.startsWith('~seder-'),today=local().day,name=shadow?target.name:String(b.name||'').trim(),username=shadow?target.username:String(b.username||'').trim().replace(/ +/g,' ').toLowerCase(),start=b.start_day||target.start_day;
   const entry=b.entry??target.entry,grace=Number(b.grace??target.grace),raw=b.weekdays??target.weekdays;
   const weekdays=typeof raw==='string'&&/^([0-6])(,[0-6])*$/.test(raw)?[...new Set(raw.split(',').filter(d=>d!=='6'||currentInstitution().holidays==='none'))].sort().join(','):'';
   if(!name||name.length>100)return fail('Escribe un nombre de 1 a 100 caracteres.',400,'name');
-  if(!/^[a-z0-9._ -]{3,40}$/.test(username))return fail('Usa de 3 a 40 caracteres: letras, números, espacios, punto, guion o guion bajo.',400,'username');
+  if(!shadow&&!/^[a-z0-9._ -]{3,40}$/.test(username))return fail('Usa de 3 a 40 caracteres: letras, números, espacios, punto, guion o guion bajo.',400,'username');
   if(!validCivil(start)||Date.parse(start)-Date.parse(today)>366*86400000)return fail('Selecciona una fecha válida, como máximo a un año.',400,'start_day');
   if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry))return fail('Selecciona una hora válida.',400,'entry');
   if(!Number.isInteger(grace)||grace<0||grace>120)return fail('La tolerancia debe ser de 0 a 120 minutos.',400,'grace');
@@ -502,7 +506,7 @@ async function api(r,e,ctx){
   if((changedSchedule||replace)&&effective===today&&await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',id,today))return fail('La llegada de hoy ya está registrada. Aplica el horario desde mañana.',409,'schedule_start');
   const hasSalary=b.amount_cents!==undefined,period=hasSalary?anyPeriod(String(b.salary_period||'')):null,currentPeriod=activePeriod(today);
   if(hasSalary&&(!period||period.start<currentPeriod.start||!Number.isSafeInteger(b.amount_cents)||b.amount_cents<0||b.amount_cents>100000000))return fail('Revisa el monto y el mes de aplicación.',400,'amount');
-  const changePassword=!!b.password,hash=changePassword?await password(e,b.password):target.password,tracking=start>target.tracking_start?start:target.tracking_start;
+  const changePassword=!shadow&&!!b.password,hash=changePassword?await password(e,b.password):target.password,tracking=start>target.tracking_start?start:target.tracking_start;
   const statements=[q(e,'UPDATE staff SET name=?,username=?,start_day=?,tracking_start=?,password=?,entry=?,grace=?,weekdays=? WHERE id=?',name,username,start,tracking,hash,entry,grace,weekdays,id)];
   if(changedSchedule){const stored=await one(e,'SELECT value FROM settings WHERE key=?','staff-profile:'+id);let versions=stored?JSON.parse(stored.value):[{effective_day:'0001-01-01',entry:target.entry,grace:target.grace,weekdays:target.weekdays}];versions=versions.filter(v=>v.effective_day<effective);versions.unshift({effective_day:effective,entry,grace,weekdays});statements.push(q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value','staff-profile:'+id,JSON.stringify(versions)))}
   if(replace){const before=civil(Math.floor(Date.parse(effective+'T12:00:00Z')/86400000)-1);statements.push(q(e,'DELETE FROM schedules WHERE user_id=? AND start_day>=?',id,effective),q(e,'UPDATE schedules SET end_day=? WHERE user_id=? AND start_day<? AND (end_day IS NULL OR end_day>=?)',before,id,effective,effective))}
@@ -515,7 +519,8 @@ async function api(r,e,ctx){
  if(p==='/api/staff/archive'&&m==='POST'){
   const id=String(b.id||''),target=await one(e,"SELECT id,name FROM staff WHERE id=? AND role='employee' AND active=1",id);
   if(!target)return fail('Empleado no disponible',404);
-  await e.DB.batch([q(e,"UPDATE staff SET active=0 WHERE id=? AND role='employee'",id),q(e,'DELETE FROM sessions WHERE user_id=?',id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',id),q(e,"INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",'staff-end:'+id,local().day),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Baja de empleado',id,target.name)]);
+  const directory=await sederDirectory(e),children=directory.links.filter(l=>l.account===id&&l.profile!==id).map(l=>l.profile);
+  await e.DB.batch([...children.flatMap(cid=>[q(e,"UPDATE staff SET active=0 WHERE id=?",cid),q(e,"INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",'staff-end:'+cid,local().day)]),q(e,"UPDATE staff SET active=0 WHERE id=? AND role='employee'",id),q(e,'DELETE FROM sessions WHERE user_id=?',id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',id),q(e,"INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",'staff-end:'+id,local().day),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Baja de empleado',id,target.name)]);
   return json({ok:true});
  }
  if(p==='/api/staff'&&m==='POST'){
@@ -614,8 +619,8 @@ async function api(r,e,ctx){
    const policies=await policiesFor(e),exceptions=await exceptionsFor(e,period),rates=await all(e,'SELECT * FROM pay_rates ORDER BY effective_day DESC'),schedules=await schedulesFor(e);incidents=await incidentFor(e,period);
    staff.splice(0,staff.length,...staff.filter(s=>!s.end_day||s.end_day>=period.start));
    staff.sort((a,b)=>a.name.localeCompare(b.name,'es',{sensitivity:'base'})||a.username.localeCompare(b.username));
-   sikums=currentInstitution().modules.pras?await sikumRows(e,period.id):[];const awardPolicy=await prasPolicy(e,period.id);
-   data=staff.map(s=>{const rows=annotatedRows(s,recs.filter(r=>r.user_id===s.id),failures.filter(r=>r.user_id===s.id),period,now.day,exceptions,policies,schedules,incidents);return {user:person(s),rows,summary:summary(rows),sikum:sikums.find(x=>x.user_id===s.id)||null,payment:sikumPayment(payment(s,rows,period,rates,policies,now.day),sikums.find(x=>x.user_id===s.id),awardPolicy,rows,period,now.day)}});
+   sikums=currentInstitution().modules.pras?await sikumRows(e,period.id):[];const awardPolicy=await prasPolicy(e,period.id),directory=await sederDirectory(e);
+   data=staff.map(s=>{const rows=annotatedRows(s,recs.filter(r=>r.user_id===s.id),failures.filter(r=>r.user_id===s.id),period,now.day,exceptions,policies,schedules,incidents);return {user:{...person(s),seder:sederGroup(directory,s.id)},rows,summary:summary(rows),sikum:sikums.find(x=>x.user_id===s.id)||null,payment:sikumPayment(payment(s,rows,period,rates,policies,now.day),sikums.find(x=>x.user_id===s.id),sederPras(directory,s.id,awardPolicy,period.start),rows,period,now.day)}});
   }
   if(p==='/api/close'){
    if(period.end>=now.day||frozen)return fail('El periodo debe haber terminado y no estar cerrado',409);
@@ -627,6 +632,7 @@ async function api(r,e,ctx){
    const result=await closure(e,period);if(!result||result.closedAt!==at)return fail('El periodo cambió; vuelve a consultar',409);
    return json({ok:true,closedAt:at});
   }
+  const groupFilter=u.searchParams.get('group');if(groupFilter&&groupFilter!=='all')data=data.filter(x=>(x.user.seder||'')===(groupFilter==='principal'?'':groupFilter));
   if(p==='/api/report-pdf'){
    const brand=frozen?.brandName||(await branding(e)).name;
    return new Response(pdfReport(data,period,brand,frozen?.closedAt),{headers:{...SECURITY,'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="Kolel-Melajim-'+period.id+'.pdf"','Cache-Control':'no-store'}});
@@ -642,21 +648,21 @@ async function api(r,e,ctx){
 export async function remindArrivals(e){
  const now=local(),minute=min(now.time);await ensureNotifications(e);await ensurePersonalReminders(e);
  if(minute===0)await run(e,'DELETE FROM reminder_dispatches WHERE day<?',civil(Math.floor(Date.parse(now.day+'T12:00:00Z')/86400000)-7));
- const people=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history,(SELECT value FROM settings WHERE key='notification-prefs:'||staff.id) notification_prefs FROM staff WHERE role='employee' AND active=1 AND EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=staff.id)");
+ const directory=await sederDirectory(e),people=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history,(SELECT value FROM settings WHERE key='notification-prefs:'||staff.id) notification_prefs FROM staff WHERE role='employee' AND active=1 AND (EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=staff.id) OR EXISTS(SELECT 1 FROM settings k JOIN push_subscriptions p ON p.user_id=json_extract(k.value,'$.account') WHERE k.key='seder-link:'||staff.id))");
  if(!people.length)return;
  const subscriptions=await all(e,'SELECT p.* FROM push_subscriptions p JOIN staff s ON s.id=p.user_id WHERE s.active=1'),registered=new Set((await all(e,'SELECT user_id FROM attendance WHERE day=?',now.day)).map(x=>x.user_id));
- const policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),period=activePeriod(now.day),policy=await prasPolicy(e),prasMinute=min(policy.reminder_time),prasDue=policy.reminder_enabled&&period.end===now.day&&minute>=prasMinute;
+ const policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),period=activePeriod(now.day),policy=await prasPolicy(e),prasDue=period.end===now.day;
  const prasItems=prasDue?await sikumRows(e,period.id):[],prasClosed=prasDue&&!!await one(e,'SELECT 1 FROM period_closures WHERE period=?',period.id),deliveries=[];
  for(const user of people){
   if(now.day<user.start_day)continue;
-  const saved=user.notification_prefs?JSON.parse(user.notification_prefs):{},preferences={...notificationDefaults,...saved,deadline:saved.deadline??saved.reminders??notificationDefaults.deadline},candidates=[];
-  if(prasDue&&!prasClosed&&preferences.pras){const message=prasReminderMessage(policy,prasItems.find(x=>x.user_id===user.id),period);if(message)candidates.push({id:'pras:'+user.id+':'+period.id,category:'pras',period:period.id,...message})}
+  const link=directory.links.find(l=>l.profile===user.id),owner=link?.account||user.id,primary=people.find(p=>p.id===owner),saved=primary?.notification_prefs?JSON.parse(primary.notification_prefs):{},preferences={...notificationDefaults,...saved,deadline:saved.deadline??saved.reminders??notificationDefaults.deadline},candidates=[];
+  const individualPolicy=sederPras(directory,user.id,policy,period.start);if(prasDue&&!prasClosed&&preferences.pras&&minute>=min(individualPolicy.reminder_time)){const message=prasReminderMessage(individualPolicy,prasItems.find(x=>x.user_id===user.id),period);if(message)candidates.push({id:'pras:'+user.id+':'+period.id,category:'pras',period:period.id,...message})}
   if(now.day>=user.tracking_start&&!dayException(user,now.day,exceptions,policies)&&!registered.has(user.id)){
    const schedule=workSchedule(user,now.day,schedules),entry=min(schedule.entry),limit=entry+schedule.grace,warning=limit-1,combined=warning===entry&&preferences.reminders&&preferences.deadline;
    if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<3)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Toca este aviso para registrar tu llegada al estar en la institución.',tapToCheckin:true});
    if(preferences.deadline&&minute===warning)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:'Falta un minuto para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Toca este aviso para registrarte si ya estás en la institución.',tapToCheckin:true});
   }
-  for(const candidate of candidates)deliveries.push({notice:{...candidate,user:user.id,day:now.day},subscriptions:subscriptions.filter(x=>x.user_id===user.id),preferences});
+  for(const candidate of candidates)deliveries.push({notice:{...candidate,user:owner,day:now.day,...link&&link.profile!==link.account?{seder:user.id,title:(directory.groups.find(g=>g.id===link.group)?.name||'Seder')+' · '+candidate.title}:{}},subscriptions:subscriptions.filter(x=>x.user_id===owner),preferences});
  }
  if(!deliveries.length)return;
  const candidateIds=deliveries.slice(0,80).map(item=>item.notice.id);

@@ -42,7 +42,7 @@ try{
   if(!Array.isArray(result)||!result[0]?.success||!Array.isArray(result[0].results))throw Error('No se pudo recuperar el inventario de cupos.');
   const uploaded=new Set(result[0].results.map(row=>row.id));for(const slot of state.slots)slot.uploaded=uploaded.has(slot.id);save();
  }
- config.services=state.slots.filter(slot=>slot.uploaded).map(slot=>({binding:'SPACE_'+slot.id.replace(/-/g,'_'),service:'institucion-'+slot.id}));saveConfig();
+ config.services=state.slots.filter(slot=>slot.uploaded).map(slot=>({binding:'SPACE_'+slot.id.replace(/-/g,'_'),service:'institucion-'+slot.id}));if(account==='64fe2c23ffcccf1fbf86fb33428eae86'&&process.env.CLOUDFLARE_API_TOKEN&&await guardWorker(account,'puntual-institucion','1a711ce1-9750-4643-a645-81d0a7d6221b'))config.services.push({binding:'SPACE_kolel_melajim',service:'puntual-institucion'});saveConfig();
  const output=run(['deploy']);run(['secret','bulk'],{input:JSON.stringify({PORTAL_OPERATOR_KEY:state.operatorKey,PORTAL_VAULT_KEY:state.vaultKey,TURNSTILE_SECRET:process.env.TURNSTILE_SECRET})});state.url=output.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/gi)?.find(x=>x.includes(workerName+'.'))||state.url;if(!state.url)throw Error('No se encontró el enlace del portal. Revisa el Worker antes de repetir.');save();
  while(state.slots.length<capacity){const id='alta-'+randomBytes(6).toString('hex');state.slots.push({id,uploaded:false});save()}
  for(const slot of state.slots){
@@ -66,6 +66,6 @@ try{
   slot.uploaded=true;save();
  }
 
- config.services=state.slots.filter(slot=>slot.uploaded).map(slot=>({binding:'SPACE_'+slot.id.replace(/-/g,'_'),service:'institucion-'+slot.id}));saveConfig();run(['deploy']);
+ config.services=state.slots.filter(slot=>slot.uploaded).map(slot=>({binding:'SPACE_'+slot.id.replace(/-/g,'_'),service:'institucion-'+slot.id}));if(account==='64fe2c23ffcccf1fbf86fb33428eae86'&&process.env.CLOUDFLARE_API_TOKEN&&await guardWorker(account,'puntual-institucion','1a711ce1-9750-4643-a645-81d0a7d6221b'))config.services.push({binding:'SPACE_kolel_melajim',service:'puntual-institucion'});saveConfig();run(['deploy']);
  console.log('Portal publicado: '+state.url+'\nEspacios preparados: '+state.slots.filter(x=>x.uploaded).length+'. Las instituciones se configuran desde ese enlace; no reciben tokens.');
 }catch(error){console.error('No se completó: '+(error.status!==undefined?'Falló una operación de publicación. Revisa los recursos antes de repetir; no se imprimen credenciales.':error.message||'error'));process.exitCode=1}

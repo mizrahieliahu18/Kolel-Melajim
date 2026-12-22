@@ -21,13 +21,16 @@ try{
   if(!found||!await guardWorker(account,name,found.uuid))throw Error('Instalación no verificada.');
   updates.push({id,name,database_name,database_id:found.uuid});
  }
- if(!updates.length)throw Error('No existen cupos que actualizar.');
+ const legacyDB='1a711ce1-9750-4643-a645-81d0a7d6221b',legacyName='puntual-institucion';
+ stage='verificación de Kolel Melajim';
+ if(!list.some(x=>x.uuid===legacyDB&&x.name==='puntual')||!await guardWorker(account,legacyName,legacyDB))throw Error('Kolel Melajim no verificado.');
+ updates.push({id:'kolel-melajim',name:legacyName,database_name:'puntual',database_id:legacyDB,legacy:true});
  mkdirSync('instalaciones/actualizacion',{recursive:true,mode:0o700});
- for(const {name,database_name,database_id} of updates){
-  const config={name,account_id:account,main:'../../worker.mjs',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],workers_dev:true,preview_urls:false,assets:{directory:'../../public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name,database_id}],triggers:{crons:['* * * * *']},vars:{PUSH_CONTACT:contact}};
+ for(const {name,database_name,database_id,legacy} of updates){
+  const config={name,account_id:account,main:'../../worker.mjs',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],workers_dev:true,preview_urls:false,assets:{directory:'../../public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name,database_id}],triggers:{crons:['* * * * *']},...(legacy?{}:{vars:{PUSH_CONTACT:contact}})};
   const file='instalaciones/actualizacion/'+name+'.json';writeFileSync(file,JSON.stringify(config),{mode:0o600});
   stage='despliegue de instalación';
-  const check=async()=>{try{const r=await fetch('https://'+name+'.kolelmelajim.workers.dev/app.js?sedarim=v1',{signal:AbortSignal.timeout(10000),cache:'no-store'});return r.ok&&(await r.text()).includes('const workspaceBase=')}catch{return false}};
+  const check=async()=>{try{const r=await fetch('https://'+name+'.kolelmelajim.workers.dev/app.js?sedarim=v2',{signal:AbortSignal.timeout(10000),cache:'no-store'});return r.ok&&(await r.text()).includes('let selectedSeder=')}catch{return false}};
   if(!await check())run(['deploy','--keep-vars','--config',file]);
   stage='propagación de instalación';
   let ready=false;for(let i=0;i<8;i++){if(await check()){ready=true;break}await new Promise(r=>setTimeout(r,5000))}if(!ready)throw Error('No se pudo verificar la versión publicada.');

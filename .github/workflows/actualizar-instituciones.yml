@@ -1,5 +1,5 @@
 name: Actualizar instalaciones existentes
-# Verificación y reanudación sin duplicar despliegues.
+# Sedarim múltiples y acceso al Kolel Melajim existente; publicación única protegida.
 on:
   workflow_dispatch:
   push:
@@ -25,7 +25,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci
-      - run: node platform-test.mjs && node portal-test.mjs && node sedarim-test.mjs && node sw-action-test.mjs
+      - run: npm test && npm run test:self-service && node sedarim-test.mjs
       - name: Actualizar únicamente instalaciones verificadas
         env:
           CLOUDFLARE_ACCOUNT_ID: '64fe2c23ffcccf1fbf86fb33428eae86'

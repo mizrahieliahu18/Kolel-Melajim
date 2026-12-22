@@ -1,3 +1,4 @@
+import {sederDirectory,sederPras,sederGroup} from './seders.mjs';
 import {anyPeriod,currentInstitution} from './institution.mjs';
 import {prasPolicy,prasQualification} from './pras-policy.mjs';
 // Private monthly submissions. Files are bounded, chunked and served only after authentication.
@@ -41,18 +42,20 @@ function validateFile(file){
 export async function handlePras(r,e,a,b,{day,json,fail,security,throttle,ctx,getAwardData}){
  const u=new URL(r.url),action=u.pathname.slice('/api/sikum'.length),period=anyPeriod(String(b?.period||u.searchParams.get('period')||''));
  if(!period||period.start>day)return fail('Selecciona un mes hebreo válido.',400,'period');
- await ensurePras(e);const policy=await prasPolicy(e,period.id);
+ await ensurePras(e);const directory=await sederDirectory(e),basePolicy=await prasPolicy(e,period.id);let policy=sederPras(directory,a.id,basePolicy,period.start);
  const closed=!!await one(e,'SELECT 1 FROM period_closures WHERE period=?',period.id);
  if(r.method==='GET'&&action===''){
-  const staff=a.role==='admin'?await rows(e,"SELECT id,name,active,start_day FROM staff WHERE role='employee' AND start_day<=? AND (active=1 OR EXISTS(SELECT 1 FROM sikum_submissions s WHERE s.user_id=staff.id AND s.period=?)) ORDER BY name",period.end,period.id):[{id:a.id,name:a.name}];
+  let staff=a.role==='admin'?await rows(e,"SELECT id,name,active,start_day FROM staff WHERE role='employee' AND start_day<=? AND (active=1 OR EXISTS(SELECT 1 FROM sikum_submissions s WHERE s.user_id=staff.id AND s.period=?)) ORDER BY name",period.end,period.id):[{id:a.id,name:a.name}];
+  if(a.role==='admin'&&directory.groups.length){const group=u.searchParams.get('group')||'principal';staff=staff.filter(x=>(sederGroup(directory,x.id,period.start)||'principal')===group);const sample=staff[0];policy=sample?sederPras(directory,sample.id,basePolicy,period.start):directory.groups.find(g=>g.id===group)?.pras||basePolicy;}
   const submissions=await sikumRows(e,period.id,a.role==='admin'?null:a.id);
   const awardData=policy.mode==='punctuality'?await getAwardData(e,period,a.role==='admin'?null:a.id):new Map();
-  return json({policy,period:{id:period.id,label:period.label},closed,items:staff.map(user=>({user,submission:submissions.find(x=>x.user_id===user.id)||null,award:policy.mode==='punctuality'?prasQualification(policy,awardData.get(user.id)||[],period,day):null})),maxBytes:MAX_SIKUM_FILE});
+  return json({groups:a.role==='admin'?directory.groups:[],policy,period:{id:period.id,label:period.label},closed,items:staff.map(user=>({user,submission:submissions.find(x=>x.user_id===user.id)||null,award:policy.mode==='punctuality'?prasQualification(policy,awardData.get(user.id)||[],period,day):null})),maxBytes:MAX_SIKUM_FILE});
  }
  if(r.method==='POST'&&['/review','/amount'].includes(action)&&a.role!=='admin')return fail('Solo el jefe puede aprobar o ajustar el adicional.',403);
  if(r.method==='POST'&&action==='/submit'&&a.role!=='employee')return fail('Solo el empleado puede entregar su Pras.',403);
  const uid=a.role==='admin'?String(b?.id||u.searchParams.get('id')||''):a.id;
  if(!uid||!await one(e,"SELECT 1 FROM staff WHERE id=? AND role='employee' AND start_day<=?",uid,period.end))return fail('Empleado no disponible.',404);
+ policy=sederPras(directory,uid,basePolicy,period.start);
  const previous=await one(e,'SELECT * FROM sikum_submissions WHERE user_id=? AND period=?',uid,period.id);
  if(r.method==='GET'&&action==='/content'){
   if(!previous?.kind||previous.kind==='award')return fail('Todavía no se ha entregado el Pras.',404);

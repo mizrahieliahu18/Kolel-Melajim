@@ -180,3 +180,13 @@ html:has(body[data-login-screen]){scroll-padding-top:16px}
 .install-again{display:block;margin-top:18px;width:100%}
 
 .workspace-switch .brand-text strong::after{content:'⌄';margin-left:6px;font-size:.8em;color:var(--muted)}
+
+.seder-picker,.seder-filter{margin:0 0 16px;padding:14px 16px;border:1px solid var(--line,#dce7e1);border-radius:16px;background:var(--surface,#fff)}
+.seder-picker>span{font-size:.8rem;font-weight:700;color:var(--muted,#526863);display:block;margin-bottom:9px}
+.seder-options{display:flex;gap:8px;flex-wrap:wrap}
+.seder-options button{flex:1 1 110px;min-width:0;display:grid;gap:3px;text-align:left;border:1px solid #cadad2;border-radius:12px;padding:10px 12px;background:#f4f8f6;color:#234b40;overflow-wrap:anywhere}
+.seder-options button[aria-pressed=true]{background:var(--primary,#12634f);color:#fff;border-color:transparent}
+.seder-options button small,.seder-row small{display:block;font-size:.78rem;opacity:.85}
+.seder-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line,#e0e9e4)}
+.seder-row:last-child{border-bottom:0}.seder-row>div{min-width:0;overflow-wrap:anywhere}.seder-row>div:last-child{text-align:right}
+.seder-filter label{margin:0}
