@@ -7,7 +7,7 @@ export async function workspaceRequest(r,e,space,slug,headers){
  if(!binding)return null;
  if(u.pathname===base.slice(0,-1))return new Response(null,{status:302,headers:{...headers,Location:base+u.search}});
  const tail=u.pathname.slice(base.length);
- if(!['GET','HEAD','POST'].includes(r.method)||tail.includes('%')||tail.includes('..')||tail.includes('\\'))return new Response('No encontrado',{status:404,headers});
+ if(!['GET','HEAD','POST'].includes(r.method)||tail.startsWith('/')||tail.includes('%')||tail.includes('..')||tail.includes('\\'))return new Response('No encontrado',{status:404,headers});
  if(r.method==='POST'&&r.headers.get('origin')!==u.origin)return new Response('Origen no autorizado',{status:403,headers});
  const upstream=new URL('/'+tail,u.origin);upstream.search=u.search;
  const h=new Headers(r.headers);h.delete('cookie');h.delete('authorization');h.delete('x-real-ip');

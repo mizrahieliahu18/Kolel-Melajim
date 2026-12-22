@@ -1,4 +1,5 @@
 name: Actualizar instalaciones existentes
+# Verificación y reanudación sin duplicar despliegues.
 on:
   workflow_dispatch:
   push:
