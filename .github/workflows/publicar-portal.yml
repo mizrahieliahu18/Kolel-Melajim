@@ -52,3 +52,5 @@ jobs:
       - name: Limpiar archivos privados temporales
         if: always()
         run: rm -rf instalaciones portal-operador.json
+
+# Diagnóstico seguro de la primera publicación.
