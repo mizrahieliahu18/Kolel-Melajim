@@ -66,3 +66,9 @@ El portal no guarda contraseñas de los administradores, datos de empleados, sal
 No se crearon recursos remotos, no se enviaron notificaciones a empleados y no se publicaron cambios sobre Kolel. Falta la habilitación inicial del portal con la cuenta y las claves Turnstile del operador, y la aceptación física final de biometría/notificaciones en los teléfonos de las nuevas instituciones.
 
 Documentación oficial: https://developers.cloudflare.com/turnstile/get-started/server-side-validation/ y https://developers.cloudflare.com/d1/platform/limits/
+
+## Publicación reproducible en GitHub Actions
+
+La rama de plataforma contiene un flujo independiente, restringido a esa rama, que prepara dos cupos nuevos. Usa los secretos `CLOUDFLARE_API_TOKEN`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET`, `PORTAL_CONTACT` y `PORTAL_MASTER_KEY`. El último es una clave aleatoria hexadecimal de 256 bits, separada de las demás: no debe cambiarse ni eliminarse. Debe conservarse un respaldo privado, accesible exclusivamente al operador; perderla impediría recuperar las credenciales originales. No se imprime ni se publica.
+
+En modo recuperación las claves y nombres de las bases y cupos se derivan de la cuenta, el recurso y la clave maestra. Se consulta el inventario remoto, se bloquea cualquier Worker cuyo enlace de propiedad no coincida y se omiten los cupos ya registrados. El flujo no despliega el Worker de Kolel Melajim ni usa su base. Los archivos locales temporales se eliminan al finalizar. La prueba `node recovery-test.mjs` verifica recuperación con un directorio limpio, interrupciones simuladas, conservación de claves, ampliación de cupos, y rechazo de otra clave maestra. No equivale a una prueba en Cloudflare real.

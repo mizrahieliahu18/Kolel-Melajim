@@ -5,7 +5,7 @@ mkdirSync(path.resolve('tmp'),{recursive:true});
 const root=mkdtempSync(path.resolve('tmp/provision-'));
 try{
  mkdirSync(root+'/tools');mkdirSync(root+'/portal');mkdirSync(root+'/node_modules');mkdirSync(root+'/node_modules/.bin');
- for(const file of ['tools/institucion.mjs','tools/portal.mjs','portal/schema.sql','institution.mjs','pras-policy.mjs','mfa.mjs','hebrew.mjs','schema.sql','wrangler.toml'])copyFileSync(file,root+'/'+file);
+ for(const file of ['tools/institucion.mjs','tools/portal.mjs','tools/recovery.mjs','portal/schema.sql','institution.mjs','pras-policy.mjs','mfa.mjs','hebrew.mjs','schema.sql','wrangler.toml'])copyFileSync(file,root+'/'+file);
  for(const name of ['web-push','@resvg'])symlinkSync(path.resolve('node_modules',name),root+'/node_modules/'+name);
  const account='a'.repeat(32),uuid='11111111-2222-3333-4444-555555555555';
  writeFileSync(root+'/node_modules/.bin/wrangler',`#!/usr/bin/env node
