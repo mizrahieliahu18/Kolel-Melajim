@@ -19,7 +19,7 @@ try{
  const recover=publish?recovery(account,workerName):null,dbName=recover?workerName+'-'+recover.dbSuffix:workerName;
  if(recover&&state.operatorKey&&state.operatorKey!==recover.hex('operator'))throw Error('La clave de recuperación no corresponde al portal.');
  if(state.worker&&state.worker!==workerName)throw Error('El estado pertenece a otro portal.');
- const file=path.join(folder,'wrangler.jsonc'),config={name:workerName,main:'../../portal/worker.mjs',compatibility_date:'2026-12-01',workers_dev:true,preview_urls:false,assets:{directory:'../../portal/public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name:dbName,database_id:state.database_id||'00000000-0000-0000-0000-000000000000'}],triggers:{crons:['17 * * * *']},vars:{TURNSTILE_SITE_KEY:process.env.TURNSTILE_SITE_KEY||'',ALLOWED_SPACE_SUFFIX:input.space_suffix||''},...account?{account_id:account}:{}};const save=()=>writeFileSync(statePath,JSON.stringify(state,null,2),{mode:0o600}),saveConfig=()=>writeFileSync(file,JSON.stringify(config,null,2));saveConfig();
+ const file=path.join(folder,'wrangler.jsonc'),config={name:workerName,main:'../../portal/worker.mjs',compatibility_date:'2026-12-01',workers_dev:true,preview_urls:false,assets:{directory:'../../portal/public',binding:'ASSETS',run_worker_first:true,html_handling:'none'},d1_databases:[{binding:'DB',database_name:dbName,database_id:state.database_id||'00000000-0000-0000-0000-000000000000'}],triggers:{crons:['17 * * * *']},vars:{TURNSTILE_SITE_KEY:process.env.TURNSTILE_SITE_KEY||'',ALLOWED_SPACE_SUFFIX:input.space_suffix||''},...account?{account_id:account}:{}};const save=()=>writeFileSync(statePath,JSON.stringify(state,null,2),{mode:0o600}),saveConfig=()=>writeFileSync(file,JSON.stringify(config,null,2));saveConfig();
  if(!publish){console.log('Plan preparado: '+file+'\nCupos totales previstos: '+capacity+'. No se crearon recursos ni credenciales.');process.exit(0)}
  if(!/^[a-f0-9]{32}$/i.test(account||'')||!process.env.TURNSTILE_SITE_KEY||!process.env.TURNSTILE_SECRET)throw Error('Configura CLOUDFLARE_ACCOUNT_ID, TURNSTILE_SITE_KEY y TURNSTILE_SECRET para publicar.');
  if(!/^[a-z0-9-]+\.workers\.dev$/.test(input.space_suffix||''))throw Error('space_suffix debe ser el subdominio de la cuenta, por ejemplo operador.workers.dev.');
@@ -42,6 +42,7 @@ try{
   if(!Array.isArray(result)||!result[0]?.success||!Array.isArray(result[0].results))throw Error('No se pudo recuperar el inventario de cupos.');
   const uploaded=new Set(result[0].results.map(row=>row.id));for(const slot of state.slots)slot.uploaded=uploaded.has(slot.id);save();
  }
+ config.services=state.slots.filter(slot=>slot.uploaded).map(slot=>({binding:'SPACE_'+slot.id.replace(/-/g,'_'),service:'institucion-'+slot.id}));saveConfig();
  const output=run(['deploy']);run(['secret','bulk'],{input:JSON.stringify({PORTAL_OPERATOR_KEY:state.operatorKey,PORTAL_VAULT_KEY:state.vaultKey,TURNSTILE_SECRET:process.env.TURNSTILE_SECRET})});state.url=output.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/gi)?.find(x=>x.includes(workerName+'.'))||state.url;if(!state.url)throw Error('No se encontró el enlace del portal. Revisa el Worker antes de repetir.');save();
  while(state.slots.length<capacity){const id='alta-'+randomBytes(6).toString('hex');state.slots.push({id,uploaded:false});save()}
  for(const slot of state.slots){
@@ -65,5 +66,6 @@ try{
   slot.uploaded=true;save();
  }
 
+ config.services=state.slots.filter(slot=>slot.uploaded).map(slot=>({binding:'SPACE_'+slot.id.replace(/-/g,'_'),service:'institucion-'+slot.id}));saveConfig();run(['deploy']);
  console.log('Portal publicado: '+state.url+'\nEspacios preparados: '+state.slots.filter(x=>x.uploaded).length+'. Las instituciones se configuran desde ese enlace; no reciben tokens.');
 }catch(error){console.error('No se completó: '+(error.status!==undefined?'Falló una operación de publicación. Revisa los recursos antes de repetir; no se imprimen credenciales.':error.message||'error'));process.exitCode=1}

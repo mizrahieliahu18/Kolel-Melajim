@@ -1,0 +1,37 @@
+name: Actualizar instalaciones existentes
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - plataforma/instituciones-configurables
+    paths:
+      - '.github/workflows/actualizar-instituciones.yml'
+permissions:
+  contents: read
+concurrency:
+  group: portal-instituciones-publicacion
+  cancel-in-progress: false
+jobs:
+  actualizar:
+    if: github.repository == 'mizrahieliahu18/Kolel-Melajim' && github.ref == 'refs/heads/plataforma/instituciones-configurables'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: node platform-test.mjs && node portal-test.mjs && node sedarim-test.mjs && node sw-action-test.mjs
+      - name: Actualizar únicamente instalaciones verificadas
+        env:
+          CLOUDFLARE_ACCOUNT_ID: '64fe2c23ffcccf1fbf86fb33428eae86'
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PORTAL_CLOUDFLARE_TOKEN }}
+          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
+          PORTAL_CONTACT: ${{ secrets.PORTAL_CONTACT }}
+          PORTAL_MASTER_KEY: ${{ secrets.PORTAL_MASTER_KEY }}
+        run: node tools/actualizar-cupos.mjs
+      - if: always()
+        run: rm -rf instalaciones/actualizacion

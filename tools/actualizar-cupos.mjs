@@ -1,0 +1,34 @@
+import {execFileSync} from 'node:child_process';
+import {mkdirSync,writeFileSync} from 'node:fs';
+import {recovery,guardWorker} from './recovery.mjs';
+const account=process.env.CLOUDFLARE_ACCOUNT_ID,contact=process.env.PORTAL_CONTACT,portal='portal-instituciones';
+if(!/^[a-f0-9]{32}$/i.test(account||'')||!process.env.CLOUDFLARE_API_TOKEN||!process.env.PORTAL_MASTER_KEY||!contact)throw Error('Falta autorización o configuración del operador.');
+const root=recovery(account,portal),dbName=portal+'-'+root.dbSuffix,run=args=>execFileSync('node_modules/.bin/wrangler',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,WRANGLER_SEND_METRICS:'false',WRANGLER_HIDE_BANNER:'true'},maxBuffer:16*1024*1024});
+try{
+ const output=run(['d1','list','--json']),list=JSON.parse(output.slice(output.indexOf('['))),db=list.find(x=>x.name===dbName);
+ if(!db||!await guardWorker(account,portal,db.uuid))throw Error('Portal no verificado.');
+ const rows=JSON.parse(run(['d1','execute',dbName,'--remote','--yes','--json','--command','SELECT id FROM spaces']));
+ if(!rows[0]?.success||!Array.isArray(rows[0].results))throw Error('Inventario no disponible.');
+ const permitted=new Set(Array.from({length:5},(_,i)=>'alta-'+root.hex('slot-'+i).slice(0,20)));
+ const updates=[];
+ for(const {id} of rows[0].results){
+  if(!permitted.has(id))throw Error('Cupo no verificado.');
+  const name='institucion-'+id,database_name=name+'-'+recovery(account,name).dbSuffix,found=list.find(x=>x.name===database_name);
+  if(!found||!await guardWorker(account,name,found.uuid))throw Error('Instalación no verificada.');
+  updates.push({id,name,database_name,database_id:found.uuid});
+ }
+ if(!updates.length)throw Error('No existen cupos que actualizar.');
+ mkdirSync('instalaciones/actualizacion',{recursive:true,mode:0o700});
+ for(const {name,database_name,database_id} of updates){
+  const config={name,account_id:account,main:'../../worker.mjs',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],workers_dev:true,preview_urls:false,assets:{directory:'../../public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name,database_id}],triggers:{crons:['* * * * *']},vars:{PUSH_CONTACT:contact}};
+  const file='instalaciones/actualizacion/'+name+'.json';writeFileSync(file,JSON.stringify(config),{mode:0o600});run(['deploy','--keep-vars','--config',file]);
+  const response=await fetch('https://'+name+'.kolelmelajim.workers.dev/app.js',{signal:AbortSignal.timeout(20000),cache:'no-store'});
+  if(!response.ok||!(await response.text()).includes('puntual-install-intro-v1'))throw Error('No se pudo verificar la versión publicada.');
+  console.log('Instalación actualizada y verificada.');
+ }
+ const portalConfig={name:portal,account_id:account,main:'../../portal/worker.mjs',compatibility_date:'2026-12-01',workers_dev:true,preview_urls:false,assets:{directory:'../../portal/public',binding:'ASSETS',run_worker_first:true,html_handling:'none'},d1_databases:[{binding:'DB',database_name:dbName,database_id:db.uuid}],triggers:{crons:['17 * * * *']},services:updates.map(x=>({binding:'SPACE_'+x.id.replace(/-/g,'_'),service:x.name})),vars:{TURNSTILE_SITE_KEY:process.env.TURNSTILE_SITE_KEY,ALLOWED_SPACE_SUFFIX:'kolelmelajim.workers.dev'}};
+ if(!process.env.TURNSTILE_SITE_KEY)throw Error('Falta la configuración pública del portal.');
+ const portalFile='instalaciones/actualizacion/portal.json';writeFileSync(portalFile,JSON.stringify(portalConfig),{mode:0o600});run(['deploy','--keep-vars','--config',portalFile]);
+ const manifest=await fetch('https://portal-instituciones.kolelmelajim.workers.dev/sedarim.webmanifest',{signal:AbortSignal.timeout(20000)});if(!manifest.ok||(await manifest.json()).short_name!=='Sedarim')throw Error('No se pudo verificar el lanzador.');
+ console.log('Instalaciones actualizadas: '+updates.length+'. Sin crear cupos ni modificar bases o secretos.');
+}catch{console.error('No se completó la actualización segura. Revisa el inventario y el despliegue.');process.exitCode=1}

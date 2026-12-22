@@ -1,50 +1,51 @@
 // Never cache API responses, login sessions, salary, attendance, or location.
-const CACHE='puntual-offline-2';
-self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.add('/offline.html')).catch(()=>{}).then(()=>self.skipWaiting())));
-self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('puntual-offline-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
+const BASE=self.registration.scope?new URL(self.registration.scope).pathname:'/';
+const CACHE='puntual-offline-3:'+BASE;
+self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.add(BASE+'offline.html')).catch(()=>{}).then(()=>self.skipWaiting())));
+self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch',event=>{
  const u=new URL(event.request.url);
- if(event.request.method!=='GET'||u.origin!==self.location.origin||u.pathname.startsWith('/api/')||event.request.mode!=='navigate')return;
- event.respondWith(fetch(event.request,{cache:'no-store'}).catch(()=>caches.match('/offline.html')));
+ if(event.request.method!=='GET'||u.origin!==self.location.origin||!u.pathname.startsWith(BASE)||u.pathname.startsWith(BASE+'api/')||event.request.mode!=='navigate')return;
+ event.respondWith(fetch(event.request,{cache:'no-store'}).catch(()=>caches.open(CACHE).then(c=>c.match(BASE+'offline.html'))));
 });
 
 function prasDestination(period){return '/?pras=1'+(/^H5[0-9]{3}-(0[1-9]|1[0-3])$/.test(period||'')?'&period='+encodeURIComponent(period):'')}
-async function currentAccount(){try{const response=await fetch('/api/me',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(5000)});return response.ok?await response.json():null}catch{return null}}
+async function currentAccount(){try{const response=await fetch(BASE+'api/me',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(5000)});return response.ok?await response.json():null}catch{return null}}
 // A notification tap hands off a short-lived, single-use intent through this worker.
 const checkinIntents=new Map();
 function queueCheckinIntent(intent){for(const [key,value] of checkinIntents)if(value.expiresAt<Date.now())checkinIntents.delete(key);const ticket=crypto.randomUUID();checkinIntents.set(ticket,{...intent,expiresAt:Date.now()+120000});return ticket}
 async function openDestination(url,intent=null){
- const destination=new URL(url,self.location.origin),ticket=intent?queueCheckinIntent(intent):'';if(ticket)destination.searchParams.set('registro_aviso',ticket);
- const target=destination.pathname+destination.search,windows=await clients.matchAll({type:'window',includeUncontrolled:true}),windowClient=windows.find(c=>new URL(c.url).origin===self.location.origin);
+ const destination=new URL(BASE+url.replace(/^\//,''),self.location.origin),ticket=intent?queueCheckinIntent(intent):'';if(ticket)destination.searchParams.set('registro_aviso',ticket);
+ const target=destination.pathname+destination.search,windows=await clients.matchAll({type:'window',includeUncontrolled:true}),windowClient=windows.find(c=>new URL(c.url).origin===self.location.origin&&new URL(c.url).pathname.startsWith(BASE));
  const message={type:destination.searchParams.has('registro')?'OPEN_CHECKIN':destination.searchParams.has('pras')?'OPEN_PRAS':destination.searchParams.size===0?'OPEN_HOME':'OPEN_NOTICES',period:destination.searchParams.get('period'),askLateReason:destination.searchParams.has('demora'),...(ticket?{ticket}:{})};
  if(windowClient){await windowClient.focus();windowClient.postMessage(message)}else{const opened=await clients.openWindow(target);if(opened&&ticket)opened.postMessage(message)}
 }
 self.addEventListener('message',event=>{
  if(event.data?.type!=='CLAIM_CHECKIN_INTENT'||typeof event.data.ticket!=='string'||!event.source?.postMessage)return;
- let origin;try{origin=new URL(event.source.url).origin}catch{return}if(origin!==self.location.origin)return;
+ let origin;try{origin=new URL(event.source.url).origin}catch{return}if(origin!==self.location.origin||!new URL(event.source.url).pathname.startsWith(BASE))return;
  const ticket=event.data.ticket,intent=checkinIntents.get(ticket);checkinIntents.delete(ticket);
  event.source.postMessage(intent&&intent.expiresAt>=Date.now()?{type:'NOTIFICATION_CHECKIN_INTENT',ticket,intent}:{type:'CHECKIN_INTENT_UNAVAILABLE',ticket});
 });
 
-const notificationIcon='/icon-192.png?v=logo2';
+const notificationIcon=BASE+'icon-192.png?v=logo2';
 self.addEventListener('push',event=>{event.waitUntil((async()=>{
  let n={};try{n=event.data.json()||{}}catch{}
- if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Tu institución: este teléfono recibió la prueba.',icon:notificationIcon,tag:'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
+ if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Tu institución: este teléfono recibió la prueba.',icon:notificationIcon,tag:BASE+'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.filter(c=>new URL(c.url).pathname.startsWith(BASE)).forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
  const me=await currentAccount(),matching=me?.user?.id===n.user,url=['reminders','deadline'].includes(n.category)?'/?registro=1':n.category==='pras'?prasDestination(n.period):n.category==='custom'&&n.inbox===false?'/':'/?avisos=1';
  const actions=matching&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrarme'}]:[];
- await self.registration.showNotification(matching?n.title:'Tu institución',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:'notice-'+n.id,actions,data:{url,id:n.id,user:n.user,day:n.day,period:n.period,inbox:n.inbox,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
+ await self.registration.showNotification(matching?(me.institutionName?me.institutionName+' · ':'')+n.title:'Tu institución',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:BASE+'notice-'+n.id,actions,data:{url,id:n.id,user:n.user,day:n.day,period:n.period,inbox:n.inbox,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
 })())});
 self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil((async()=>{
  const data=event.notification.data||{},url=['reminders','deadline'].includes(data.category)?'/?registro=1':data.category==='pras'?prasDestination(data.period):data.category==='custom'&&data.inbox===false?'/':'/?avisos=1';
  if(event.action==='checkin'&&['reminders','deadline'].includes(data.category)){
   const me=await currentAccount();if(!me||me.user.id!==data.user||me.today!==data.day){await openDestination('/?registro=1');return}
-  if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
+  if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
   try{
-   const response=await fetch('/api/checkin',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}),result=await response.json();
+   const response=await fetch(BASE+'api/checkin',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}),result=await response.json();
    if((response.ok&&result.location_required)||result.reason_required){await openDestination('/?registro=1',{id:data.id||'checkin:'+data.user+':'+data.day,user:data.user,day:data.day});return}
-   if(response.ok){await self.registration.showNotification('Llegada registrada',{body:'Hora: '+result.at+' · '+result.status+(result.status==='Retardo'?'. Abre la app para explicar el motivo.':''),icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders',user:me.user.id,day:me.today}});if(result.status==='Retardo')await openDestination('/?registro=1&demora=1');return}
-   await self.registration.showNotification('No se registró la llegada',{body:result.error||'Abre la app para completar la verificación.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return;
-  }catch{await self.registration.showNotification('Sin conexión',{body:'No se confirmó tu llegada. Abre la app y vuelve a intentarlo.',icon:notificationIcon,tag:'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
+   if(response.ok){await self.registration.showNotification('Llegada registrada',{body:'Hora: '+result.at+' · '+result.status+(result.status==='Retardo'?'. Abre la app para explicar el motivo.':''),icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders',user:me.user.id,day:me.today}});if(result.status==='Retardo')await openDestination('/?registro=1&demora=1');return}
+   await self.registration.showNotification('No se registró la llegada',{body:result.error||'Abre la app para completar la verificación.',icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return;
+  }catch{await self.registration.showNotification('Sin conexión',{body:'No se confirmó tu llegada. Abre la app y vuelve a intentarlo.',icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
  }
  if(data.tapToCheckin===true&&['reminders','deadline'].includes(data.category)){await openDestination('/?registro=1',{id:data.id,user:data.user,day:data.day});return}
  await openDestination(url);
