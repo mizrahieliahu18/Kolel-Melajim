@@ -20,7 +20,7 @@ export async function workspaceRequest(r,e,space,slug,headers){
  out.set('Cache-Control','no-store');
  if(response.status>=300&&response.status<400){const loc=out.get('location');if(loc){const dest=new URL(loc,u.origin);if(dest.origin!==u.origin)throw Error('unexpected redirect');out.set('location',base+dest.pathname.slice(1)+dest.search+dest.hash)}}
  if(['','index.html','activar','activar.html','offline.html'].includes(tail)&&out.get('content-type')?.includes('text/html')){
-  const html=(await response.text()).replace(/(href|src)="\/(?!\/)([^"]*)"/g,(_,attr,path)=>attr+'="'+(path==='manifest.json'?'/sedarim.webmanifest':path.startsWith('apple-touch-icon.png')?'/sedarim-192.png':base+path)+'"');
+  const html=(await response.text()).replace(/(href|src)="\/(?!\/)([^"]*)"/g,(_,attr,path)=>attr+'="'+(path==='manifest.json'?'/sedarim.webmanifest':path.startsWith('apple-touch-icon.png')?'/sedarim-192.png':base+path)+'"').replace('<div class="boot"><img src="'+base+'app-icon.svg"','<div class="boot"><img src="/sedarim-192.png"');
   out.delete('content-length');out.delete('content-encoding');return new Response(html,{status:response.status,headers:out});
  }
  return new Response(response.body,{status:response.status,headers:out});
