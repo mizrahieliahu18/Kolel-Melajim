@@ -220,3 +220,4 @@ html:has(body[data-login-screen]){scroll-padding-top:16px}
 
 /* Masked text for secrets outside the sign-in form. */
 .secret-input{-webkit-text-security:disc}.secret-input.is-shown,.secret-input:placeholder-shown{-webkit-text-security:none}
+.pending-limit{margin:-8px 0 16px;font-size:.875rem;color:var(--muted)}

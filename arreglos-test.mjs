@@ -52,6 +52,16 @@ const pay={amount_cents:3000000,salary_period:'2026-11'};
  assert.equal(await run({rule:true,decide:[[4,false]]}),1);assert.equal(await run({rule:false,decide:[[4,true],[9,false]]}),1);assert.equal(await run({decide:[[4,false],[9,false]]}),0);assert.equal(await run({rule:true,decide:[[4,true],[4,false],[9,false]]}),0);
  assert.equal(await run({month:'2026-11'}),1,'los días anteriores conservan su regla');
 }
+{ // Los pendientes duran la primera semana del mes siguiente; un solo aviso y después se cierran solos.
+ at('2027-02-02T08:30:00-06:00');const t=institution(civil);let a=await t.admin();const id=await t.add(a,'ana',{amount_cents:3000000,salary_period:'2027-02'});await t.call('notifications',undefined,a);
+ at('2027-02-27T09:00:00-06:00');let c=await t.login('ana');await t.call('incidents',{day:'2027-02-25',reason:'Enfermo'},c);t.db.prepare('INSERT INTO verification_failures VALUES(?,?,?,?)').run(id,'2027-02-26','09:00:00','x');
+ const notices=()=>t.db.prepare("SELECT body FROM notices WHERE id LIKE 'pending-close:%'").all();
+ for(const day of ['2027-03-04T10:00','2027-03-05T09:59','2027-03-05T10:00','2027-03-05T10:01','2027-03-06T10:00']){at(day+':05-06:00');await t.cron();assert.equal(notices().length,day>='2027-03-05T10:00'?1:0,day)}assert.match(notices()[0].body,/Quedan 19 faltas por decidir de febrero.*hasta el 07\/03/);
+ const view=async()=>(await t.call('report?period=2027-02',undefined,a)).data[0];
+ at('2027-03-07T09:00:00-06:00');a=await t.admin();let x=await view();assert.equal(x.payment.absences,17);await t.call('close',{period:'2027-02'},a,409);await t.call('absences/decide',{period:'2027-02',items:[[id,'2027-02-03']],deduct:false},a);assert.equal((await view()).payment.absences,16);
+ at('2027-03-08T09:00:00-06:00');a=await t.admin();c=await t.login('ana');x=await view();assert.equal(x.payment.absences,18);assert.ok(x.rows.every(r=>r.incident?.status!=='Pendiente'));await t.call('absences/decide',{period:'2027-02',items:[[id,'2027-02-04']],deduct:false},a,409);await t.call('incidents',{day:'2027-02-04',reason:'tarde'},c,409);
+ await t.call('close',{period:'2027-02'},a);assert.equal((await view()).payment.absences,18);assert.equal(t.db.prepare("SELECT COUNT(*) n FROM incidents WHERE status='Pendiente'").get().n,0);
+}
 for(const total of [15,45]){ // Todos reciben: avisos generales, inicio de horario, límite y avisos propios.
  at('2026-11-03T07:00:00-06:00');const t=institution(civil);let a=await t.admin();await t.call('notifications',undefined,a);for(let i=0;i<total;i++){const id=await t.add(a,'emp'+i),d=device(total+'-'+i);t.db.prepare('INSERT INTO push_subscriptions VALUES(?,?,?,?)').run(d.endpoint,id,JSON.stringify(d),'x')}
  const during=async(from,to)=>{pushes.length=0;for(let m=from;m<=to;m++){at('2026-11-03T'+String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')+':05-06:00');await t.cron()}assert.equal(pushes.length,new Set(pushes).size,'sin duplicados');return pushes.length};

@@ -127,7 +127,7 @@ const schedulesFor=(e,user)=>user?all(e,'SELECT * FROM schedules WHERE user_id=?
 function profileForDay(user,day){const versions=typeof user.profile_history==='string'?JSON.parse(user.profile_history):[];return {...user,...versions.find(v=>v.effective_day<=day)}}
 function workSchedule(user,day,schedules){const wd=weekday(day);return {...profileForDay(user,day),...(schedules.find(x=>x.user_id===user.id&&x.weekday===wd&&x.start_day<=day&&(!x.end_day||x.end_day>=day))||{})}}
 const incidentFor=(e,p,user)=>user?all(e,'SELECT * FROM incidents WHERE period=? AND user_id=?',p.id,user):all(e,'SELECT * FROM incidents WHERE period=?',p.id);
-function annotatedRows(user,rows,failures,p,today,exceptions,policies,schedules,incidents){return report(user,rows,failures,p,today,exceptions,policies).map(r=>{const schedule=workSchedule(user,r.day,schedules),inc=incidents.find(i=>i.user_id===user.id&&i.day===r.day);return {...r,entry:schedule.entry,grace:schedule.grace,incident:inc?{status:inc.status,reason:inc.reason,review_note:inc.review_note}:null}})}
+function annotatedRows(user,rows,failures,p,today,exceptions,policies,schedules,incidents){return report(user,rows,failures,p,today,exceptions,policies).map(r=>{const schedule=workSchedule(user,r.day,schedules),inc=incidents.find(i=>i.user_id===user.id&&i.day===r.day);const incident=inc?{status:inc.status,reason:inc.reason,review_note:inc.review_note}:null;return {...r,entry:schedule.entry,grace:schedule.grace,incident:today>pendingDeadline(p)?settleExpired(incident,r):incident}})}
 async function closure(e,p){const c=await one(e,'SELECT * FROM period_closures WHERE period=?',p.id);const marker=await one(e,"SELECT detail FROM audit WHERE action='Cierre mensual' AND target=?",p.id);if(!c&&!marker)return null;if(!c||!marker||c.start_day!==anyPeriod(p.id)?.start||c.end_day!==anyPeriod(p.id)?.end||marker.detail!==c.integrity||!equal(c.integrity,await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([c.period,c.closed_at,c.snapshot]))))throw Error('Integridad cierre');const snapshot=JSON.parse(c.snapshot);return {closedAt:c.closed_at,data:snapshot.data,brandName:snapshot.brandName}}
 function report(user,rows,failures,p,today,exceptions,policies){
  const map=new Map(rows.map(r=>[r.day,r])), failed=new Map(failures.map(r=>[r.day,r]));
@@ -144,13 +144,22 @@ function summary(rows){const count=s=>rows.filter(r=>r.status===s).length;const 
 // Days before this date were worked under the previous rule and are never deducted.
 const UNVERIFIED_SINCE='2026-12-24';
 const unverifiedRule=day=>day<UNVERIFIED_SINCE?false:currentInstitution().unverified?.find(v=>v.from<=day)?.deduct??null;
-const deducted=(r,today)=>r.status==='Sin registro'?!r.incident||r.incident.status==='Rechazada':r.status==='No verificado'&&r.day<today&&r.day>=UNVERIFIED_SINCE&&(['Aceptada','Rechazada'].includes(r.incident?.status)?r.incident.status==='Rechazada':unverifiedRule(r.day)===true);
+// Pending decisions stay open for the first week of the next month; then the unanswered ones settle by themselves.
+const addDays=(day,n)=>civil(Math.floor(Date.parse(day+'T12:00:00Z')/86400000)+n);
+const PENDING_DAYS=7,PENDING_NOTICE_DAY=5;
+const pendingDeadline=p=>addDays(p.end,PENDING_DAYS);
+function settleExpired(incident,r){
+ if(incident?.status!=='Pendiente')return incident;
+ const accepted=r.status==='No verificado'?unverifiedRule(r.day)===false:!['Sin registro','Retardo'].includes(r.status);
+ return {...incident,status:accepted?'Aceptada':'Rechazada',review_note:'Cerrado al terminar el plazo',expired:true};
+}
+const deducted=(r,today,expired=false)=>r.status==='Sin registro'?!r.incident||r.incident.status==='Rechazada':r.status==='No verificado'&&r.day<today&&r.day>=UNVERIFIED_SINCE&&(['Aceptada','Rechazada'].includes(r.incident?.status)?r.incident.status==='Rechazada':unverifiedRule(r.day)??expired);
 function payment(user,rows,p,rates,policies,today){
  if(!currentInstitution().modules.payments)return null;
  if(!p.hebrew&&currentInstitution().calendar!=='civil')return null;
  const policy=policyFor(policies,p.start),divisor=policy.divisor;
  const rate=rates.find(r=>r.user_id===user.id&&r.effective_day<=p.start);
- const absent=rows.filter(r=>deducted(r,today)).length;
+ const absent=rows.filter(r=>deducted(r,today,today>pendingDeadline(p))).length;
  const whole=user.start_day<=p.start&&(!user.end_day||user.end_day>=p.end),units=whole?divisor:p.days.filter(day=>day>=user.start_day&&(!user.end_day||day<=user.end_day)).length;
  const base=rate?.amount_cents??null,coveredDays=Math.min(divisor,units),proportional=base===null?null:Math.round(base*coveredDays/divisor),discount=base===null?null:Math.min(proportional,Math.round(base*absent/divisor));
  const result={baseCents:base,coveredDays,partial:coveredDays!==divisor,proportionalCents:proportional,dailyCents:base===null?null:Math.round(base/divisor),discountCents:discount,netCents:base===null?null:proportional-discount};
@@ -465,7 +474,7 @@ async function api(r,e,ctx){
   const day=b.day,reason=typeof b.reason==='string'?b.reason.trim():'',today=local().day;
   if(!validCivil(day)||day>today||day<a.start_day||day<a.tracking_start||!reason||reason.length>400)return fail('Fecha o explicación inválida');
   const period=activePeriod(day);
-  if(await closure(e,period))return fail('Periodo cerrado',409);
+  if(await closure(e,period))return fail('Periodo cerrado',409);if(today>pendingDeadline(period))return fail('El plazo para justificar ese día ya terminó.',409);
   if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
   const record=await one(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,day);if(record?.status==='Puntual')return fail('Llegada puntual ya acreditada',409);
   if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe un Onasim para ese día',409);
@@ -592,7 +601,7 @@ async function api(r,e,ctx){
  if(p==='/api/absences/decide'&&m==='POST'){
   const period=anyPeriod(String(b.period||'')),items=Array.isArray(b.items)?b.items:[],today=local().day;
   if(!period||!items.length||items.length>400||typeof b.deduct!=='boolean'||items.some(x=>!Array.isArray(x)||typeof x[0]!=='string'||!validCivil(x[1])||x[1]<period.start||x[1]>period.end||x[1]>=today))return fail('Selecciona los días que quieres decidir.');
-  if(await closure(e,period))return fail('Este mes ya está cerrado.',409);
+  if(await closure(e,period))return fail('Este mes ya está cerrado.',409);if(today>pendingDeadline(period))return fail('El plazo para decidir este mes ya terminó.',409);
   const data=await awardData(e,period),valid=items.every(([id,day])=>{const r=data.get(id)?.find(x=>x.day===day);return r&&(r.status==='Sin registro'||r.status==='No verificado'&&day>=UNVERIFIED_SINCE||r.status==='Retardo'&&r.incident)});
   if(!valid)return fail('Algunos días cambiaron. Actualiza la pantalla.',409);
   const at=new Date().toISOString(),status=b.deduct?'Rechazada':'Aceptada',list=JSON.stringify(items);
@@ -602,7 +611,7 @@ async function api(r,e,ctx){
  if(p==='/api/incidents/review'&&m==='POST'){
   const day=b.day,uid=b.id,decision=b.status,note=typeof b.note==='string'?b.note.trim():'';
   if(!validCivil(day)||!['Aceptada','Rechazada'].includes(decision)||note.length>300)return fail('Decisión inválida');
-  const x=await one(e,'SELECT * FROM incidents WHERE user_id=? AND day=?',uid,day);if(!x||x.status!=='Pendiente'||await closure(e,{id:x.period}))return fail('Onasim ya resuelto o periodo cerrado',409);
+  const x=await one(e,'SELECT * FROM incidents WHERE user_id=? AND day=?',uid,day);if(!x||x.status!=='Pendiente'||local().day>pendingDeadline(anyPeriod(x.period))||await closure(e,{id:x.period}))return fail('Onasim ya resuelto o periodo cerrado',409);
   const result=await one(e,"UPDATE incidents SET status=?,review_at=?,review_note=? WHERE user_id=? AND day=? AND status='Pendiente' RETURNING user_id",decision,new Date().toISOString(),note,uid,day);
   if(!result)return fail('Onasim ya resuelto',409);await audit(e,a.id,'Resolver Onasim',uid,JSON.stringify({day,decision}));return json({ok:true});
  }
@@ -676,12 +685,12 @@ async function api(r,e,ctx){
   if(p==='/api/close'){
    if(period.end>=now.day||frozen)return fail('El periodo debe haber terminado y no estar cerrado',409);
    // Only explanations that change a payment hold the month open; the rest close with the rule in force.
-   const open=data.flatMap(x=>x.rows.filter(r=>r.incident?.status==='Pendiente').map(r=>({user:x.user.id,row:r}))),holds=r=>r.status==='Sin registro'||r.status==='Retardo'&&lateMatters;
-   if(data.some(x=>x.rows.some(r=>r.status==='No verificado'&&unverifiedRule(r.day)===null&&!['Aceptada','Rechazada'].includes(r.incident?.status))))return fail('Primero elige en Pendientes si los días sin verificar se descuentan.',409);
-   if(open.some(x=>holds(x.row)))return fail('Hay faltas con justificativo por decidir en Pendientes.',409);
+   const open=data.flatMap(x=>x.rows.filter(r=>r.incident?.status==='Pendiente'||r.incident?.expired).map(r=>({user:x.user.id,row:r}))),expired=now.day>pendingDeadline(period),holds=r=>r.status==='Sin registro'||r.status==='Retardo'&&lateMatters;
+   if(!expired&&data.some(x=>x.rows.some(r=>r.status==='No verificado'&&unverifiedRule(r.day)===null&&!['Aceptada','Rechazada'].includes(r.incident?.status))))return fail('Primero elige en Pendientes si los días sin verificar se descuentan.',409);
+   if(!expired&&open.some(x=>holds(x.row)))return fail('Hay faltas con justificativo por decidir en Pendientes.',409);
    if(currentInstitution().modules.pras&&sikums.some(x=>x.status==='Pendiente de revisión'))return fail('Hay Pras pendientes de revisar. Apruébalos o solicita corrección antes de cerrar.',409);
    if(data.some(x=>x.user.start_day<=period.end&&x.payment?.baseCents===null))return fail('Faltan montos mensuales',409);
-   const settled=open.map(x=>({user:x.user,day:x.row.day,status:x.row.status==='No verificado'&&unverifiedRule(x.row.day)?'Rechazada':'Aceptada'})),closingNote='Resuelto al cerrar el mes';open.forEach((x,i)=>Object.assign(x.row.incident,{status:settled[i].status,review_note:closingNote}));for(const x of data)if(x.payment)x.payment.pendingIncidents=0;
+   const settled=open.map(x=>({user:x.user,day:x.row.day,status:x.row.incident.expired?x.row.incident.status:x.row.status==='No verificado'&&unverifiedRule(x.row.day)?'Rechazada':'Aceptada'})),closingNote='Resuelto al cerrar el mes';open.forEach((x,i)=>{Object.assign(x.row.incident,{status:settled[i].status,review_note:closingNote});delete x.row.incident.expired});for(const x of data)if(x.payment)x.payment.pendingIncidents=0;
    const snapshot=JSON.stringify({brandName:(await branding(e)).name,data:data.map(x=>({...x,payment:{...x.payment,closed:true}}))}),at=new Date().toISOString(),integrity=await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([period.id,at,snapshot]));
    await e.DB.batch([...['Aceptada','Rechazada'].filter(s=>settled.some(x=>x.status===s)).map(s=>q(e,"UPDATE incidents SET status=?,review_at=?,review_note=? WHERE status='Pendiente' AND period=? AND (user_id,day) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))",s,at,closingNote,period.id,JSON.stringify(settled.filter(x=>x.status===s).map(x=>[x.user,x.day])))),q(e,"INSERT INTO period_closures SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM incidents WHERE period=? AND status='Pendiente') AND (SELECT COUNT(*) FROM incidents WHERE period=?)=? AND (SELECT COUNT(*) FROM attendance WHERE day BETWEEN ? AND ?)=? AND (SELECT COUNT(*) FROM verification_failures WHERE day BETWEEN ? AND ?)=? AND (SELECT COALESCE(SUM(version),0) FROM sikum_submissions WHERE period=?)=? ON CONFLICT(period) DO NOTHING",period.id,at,snapshot,integrity,period.start,period.end,period.id,period.id,incidents.length,period.start,period.end,recs.length,period.start,period.end,failures.length,period.id,sikums.reduce((n,x)=>n+x.version,0)),q(e,"INSERT INTO audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM period_closures WHERE period=? AND integrity=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action='Cierre mensual' AND target=?)",random(),a.id,at,'Cierre mensual',period.id,integrity,period.id,integrity,period.id)]);
    const result=await closure(e,period);if(!result||result.closedAt!==at)return fail('El periodo cambió; vuelve a consultar',409);
@@ -694,8 +703,8 @@ async function api(r,e,ctx){
   }
   if(p==='/api/report'){
    // Remind about the previous month while it stays open.
-   let previousOpen=null;if(period.start<=now.day&&now.day<=period.end){const before=activePeriod(civil(Math.floor(Date.parse(period.start+'T12:00:00Z')/86400000)-1));if(await one(e,"SELECT 1 FROM staff WHERE role='employee' AND start_day<=? AND tracking_start<=? AND NOT EXISTS(SELECT 1 FROM period_closures WHERE period=?) LIMIT 1",before.end,before.end,before.id))previousOpen=periodInfo(before)}
-   return json({previousOpen,lateMatters,unverifiedSince:UNVERIFIED_SINCE,unverifiedRule:currentInstitution().unverified?.[0]??null,month:period.id,period:periodInfo(period),today:now.day,closedAt:frozen?.closedAt??null,data});
+   let previousOpen=null;if(period.start<=now.day&&now.day<=period.end){const before=activePeriod(civil(Math.floor(Date.parse(period.start+'T12:00:00Z')/86400000)-1));if(await one(e,"SELECT 1 FROM staff WHERE role='employee' AND start_day<=? AND tracking_start<=? AND NOT EXISTS(SELECT 1 FROM period_closures WHERE period=?) LIMIT 1",before.end,before.end,before.id))previousOpen={...periodInfo(before),deadline:pendingDeadline(before)}}
+   return json({previousOpen,pendingDeadline:pendingDeadline(period),lateMatters,unverifiedSince:UNVERIFIED_SINCE,unverifiedRule:currentInstitution().unverified?.[0]??null,month:period.id,period:periodInfo(period),today:now.day,closedAt:frozen?.closedAt??null,data});
   }
   const brandName=frozen?.brandName||(await branding(e)).name,header=[['Institución',brandName],['Periodo',period.label],['Fechas civiles',period.start+' a '+period.end]];
   const sheets=[{name:'Resumen',rows:[...header,['Empleado','Puntual','Retardo','Sin registro','No verificado','Puntualidad (%)','Días no laborables pagados','Sin historial'],...data.map(d=>[d.user.name,d.summary.punctual,d.summary.late,d.summary.absent,d.summary.unverified,d.summary.percent??'',d.summary.paid,d.summary.unknown])]},{name:'Detalle',rows:[...header,['Empleado','Fecha','Horario','Llegada verificada','Estado','Verificación','Hora intento no verificado','Fecha hebrea','Onasim'],...data.flatMap(d=>d.rows.map(r=>[d.user.name,r.day,r.entry||d.user.entry,r.at,r.status,r.proof,r.attempt,r.hebrew,r.incident?.status||'']))]}];
@@ -734,12 +743,23 @@ export async function remindArrivals(e){
  const rank=item=>item.notice.category==='deadline'?0:prior.has(item.notice.id)?3:item.notice.category==='reminders'?1:2;eligible.sort((a,b)=>rank(a)-rank(b));
  await deliverPersonalReminders(e,eligible);
 }
+// One notice a month, on a working day, only when something is still waiting for the administrator.
+export async function remindPending(e){
+ const now=local(),minute=min(now.time);if(minute<600||minute>602)return;
+ const current=activePeriod(now.day),period=activePeriod(addDays(current.start,-1));if(now.day>addDays(period.end,PENDING_NOTICE_DAY))return;
+ const policies=await policiesFor(e),free=day=>{const mode=policyFor(policies,day).holiday_mode;return mode!=='none'&&(weekday(day)===6||!!holiday(toHebrew(day),mode))};
+ let day=addDays(period.end,PENDING_NOTICE_DAY);while(day>addDays(period.end,1)&&free(day))day=addDays(day,-1);if(now.day!==day)return;
+ const id='pending-close:'+period.id;await ensureNotifications(e);if(await one(e,'SELECT 1 FROM notices WHERE id=?',id)||await closure(e,period))return;
+ const settled=r=>['Aceptada','Rechazada'].includes(r.incident?.status),count=[...(await awardData(e,period)).values()].flat().filter(r=>!settled(r)&&(r.status==='Sin registro'||r.status==='No verificado'&&r.day>=UNVERIFIED_SINCE)).length;if(!count)return;
+ const limit=pendingDeadline(period).split('-').reverse().slice(0,2).join('/');
+ const notice=await noticeStatements(e,'system','Pendientes por cerrar',(count===1?'Queda 1 falta':'Quedan '+count+' faltas')+' por decidir de '+period.label+'. Puedes hacerlo hasta el '+limit+'. Después se cierran solas.',null,'admin','general',id);await e.DB.batch(notice.statements);await deliverNotice(e,id);
+}
 async function serveRequest(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);if(['/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(path)){const brand=await branding(e);const png=path==='/icon-192.png'?(brand.icon_small||brand.icon_png):brand.icon_png;if(png)return new Response(Uint8Array.from(atob(png.split(',')[1]),c=>c.charCodeAt(0)),{headers:{...SECURITY,'Content-Type':'image/png','Cache-Control':'no-cache'}})}if(path==='/theme.css')return new Response(themeCSS(currentInstitution()),{headers:{...SECURITY,'Content-Type':'text/css','Cache-Control':'no-cache'}});if(path==='/manifest.json'){const brand=await branding(e);return json({id:'/',name:brand.name,short_name:brand.name,start_url:'/',scope:'/',display:'standalone',background_color:'#ffffff',theme_color:currentInstitution().primary,icons:[...(brand.icon_small?[{src:'/icon-192.png',sizes:'192x192',type:'image/png',purpose:'any'}]:[]),...(brand.icon_png?[{src:'/icon-512.png',sizes:'512x512',type:'image/png',purpose:'any'}]:[]),{src:'/app-icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any'}]})}if(path==='/app-icon.svg'){const brand=await branding(e),initials=brand.name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').replace(/[^A-Za-z0-9א-ת]/g,'');const logo=typeof brand.logo==='string'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(brand.logo)||['/brand-icon.svg','/app-icon.svg'].includes(brand.logo)&&brand.logo!=='/app-icon.svg'?'<image href="'+brand.logo+'" x="32" y="32" width="448" height="448" preserveAspectRatio="xMidYMid meet"/>':'<text x="256" y="310" fill="white" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="180">'+initials+'</text>';return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="100" fill="'+currentInstitution().primary+'"/>'+logo+'</svg>',{headers:{...SECURITY,'Content-Type':'image/svg+xml','Cache-Control':'no-cache'}})}if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);let res=await e.ASSETS.fetch(r);if(['/','/index.html','/activar','/activar.html','/offline.html'].includes(path)&&res.headers.get('content-type')?.includes('text/html')){const brand=await branding(e),safe=brand.name.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));res=new Response((await res.text()).replaceAll('Kolel Melajim',safe).replaceAll('/brand-icon.svg','/app-icon.svg'),{status:res.status,headers:{'content-type':'text/html; charset=utf-8'}})}const headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual',r.method,new URL(r.url).pathname,err?.name,String(err?.message||'').slice(0,200));return fail('Error del servidor',500)}}
 
 export default {
  scheduled(event,e,ctx){ctx.waitUntil(withInstitution(e,async scoped=>{
   if((await setting(scoped,'onboarding'))==='{"pending":true}')return;
-  await remindArrivals(scoped);await drainPushQueue(scoped);
+  await remindArrivals(scoped);await drainPushQueue(scoped);await remindPending(scoped);
   let shared;
   await runCustomNotices(scoped,{scheduleFor:async user=>{
    const day=local().day;if(!shared)shared=await Promise.all([schedulesFor(scoped),exceptionsFor(scoped,{start:day,end:day}),policiesFor(scoped),all(scoped,'SELECT user_id FROM attendance WHERE day=?',day)]);
