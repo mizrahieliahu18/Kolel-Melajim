@@ -30,13 +30,16 @@ self.addEventListener('message',event=>{
  event.source.postMessage(intent&&intent.expiresAt>=Date.now()?{type:'NOTIFICATION_CHECKIN_INTENT',ticket,intent}:{type:'CHECKIN_INTENT_UNAVAILABLE',ticket});
 });
 
-const notificationIcon=BASE+'icon-192.png?v=logo2';
+// The phone already prints the app's name: the title says what to do and the picture says what it is about.
+const notificationIcon=BASE+'aviso-general.png',badge=BASE+'aviso-marca.png';
+const pictures={reminders:'aviso-llegada.png',deadline:'aviso-limite.png',pras:'aviso-pras.png',done:'aviso-listo.png'},pictureFor=category=>pictures[category]?BASE+pictures[category]:notificationIcon;
+const withPlace=(body,me)=>BASE!=='/'&&me?.institutionName?body+'\n'+me.institutionName:body;
 self.addEventListener('push',event=>{event.waitUntil((async()=>{
  let n={};try{n=event.data.json()||{}}catch{}
- if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Tu institución: este teléfono recibió la prueba.',icon:notificationIcon,tag:BASE+'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.filter(ownWindow).forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
+ if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Así te llegarán los avisos en este teléfono.',icon:pictureFor('done'),badge,tag:BASE+'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.filter(ownWindow).forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
  const me=await currentAccount(),matching=me?.user?.id===n.user,url=['reminders','deadline'].includes(n.category)?'/?registro=1':n.category==='pras'?prasDestination(n.period):n.category==='custom'&&n.inbox===false?'/':'/?avisos=1';
- const actions=matching&&!n.seder&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrarme'}]:[];
- await self.registration.showNotification(matching?(me.institutionName?me.institutionName+' · ':'')+n.title:'Tu institución',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:BASE+'notice-'+n.id,actions,data:{url,seder:n.seder,id:n.id,user:n.user,day:n.day,period:n.period,inbox:n.inbox,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
+ const actions=matching&&!n.seder&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrar llegada'}]:[];
+ await self.registration.showNotification(matching?n.title:'Tienes un aviso nuevo',{body:matching?withPlace(n.body,me):'Abre la app e inicia sesión para verlo.',icon:matching?pictureFor(n.category):notificationIcon,badge,lang:'es-MX',vibrate:n.category==='deadline'?[120,70,120,70,120]:[90,60,90],timestamp:Date.now(),renotify:true,tag:BASE+(['reminders','deadline'].includes(n.category)?'llegada-'+n.user+'-'+(n.seder||'')+'-'+n.day:'notice-'+n.id),actions,data:{url,seder:n.seder,id:n.id,user:n.user,day:n.day,period:n.period,inbox:n.inbox,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
 })())});
 // The browser may replace a push address by itself; keep the same account linked without asking again.
 self.addEventListener('pushsubscriptionchange',event=>event.waitUntil((async()=>{
@@ -48,13 +51,13 @@ self.addEventListener('notificationclick',event=>{event.notification.close();eve
  if(/^[a-f0-9]{32}$/.test(data.seder||'')&&['reminders','deadline','pras'].includes(data.category)){await openDestination(url+'&seder='+data.seder);return}
  if(event.action==='checkin'&&['reminders','deadline'].includes(data.category)){
   const me=await currentAccount();if(!me||me.user.id!==data.user||me.today!==data.day){await openDestination('/?registro=1');return}
-  if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
+  if(me.todayRecord){await self.registration.showNotification('Llegada ya registrada',{body:'Tu llegada de hoy ya quedó registrada a las '+me.todayRecord.at+'.',icon:pictureFor('done'),badge,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
   try{
    const response=await fetch(BASE+'api/checkin',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'}),result=await response.json();
    if((response.ok&&result.location_required)||result.reason_required){await openDestination('/?registro=1',{id:data.id||'checkin:'+data.user+':'+data.day,user:data.user,day:data.day});return}
-   if(response.ok){await self.registration.showNotification('Llegada registrada',{body:'Hora: '+result.at+' · '+result.status+(result.status==='Retardo'?'. Abre la app para explicar el motivo.':''),icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders',user:me.user.id,day:me.today}});if(result.status==='Retardo')await openDestination('/?registro=1&demora=1');return}
-   await self.registration.showNotification('No se registró la llegada',{body:result.error||'Abre la app para completar la verificación.',icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return;
-  }catch{await self.registration.showNotification('Sin conexión',{body:'No se confirmó tu llegada. Abre la app y vuelve a intentarlo.',icon:notificationIcon,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
+   if(response.ok){await self.registration.showNotification('Llegada registrada',{body:'Hora: '+result.at+' · '+result.status+(result.status==='Retardo'?'. Abre la app para explicar el motivo.':''),icon:pictureFor('done'),badge,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders',user:me.user.id,day:me.today}});if(result.status==='Retardo')await openDestination('/?registro=1&demora=1');return}
+   await self.registration.showNotification('No se registró la llegada',{body:result.error||'Abre la app para completar la verificación.',icon:pictureFor('deadline'),badge,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return;
+  }catch{await self.registration.showNotification('Sin conexión',{body:'No se confirmó tu llegada. Abre la app y vuelve a intentarlo.',icon:pictureFor('deadline'),badge,tag:BASE+'checkin-result',data:{url:'/?registro=1',category:'reminders'}});return}
  }
  if(data.tapToCheckin===true&&['reminders','deadline'].includes(data.category)){await openDestination('/?registro=1',{id:data.id,user:data.user,day:data.day});return}
  await openDestination(url);
