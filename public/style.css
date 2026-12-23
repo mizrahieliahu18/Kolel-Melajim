@@ -362,3 +362,11 @@ button.install-row{width:100%;border:0;text-align:left;font-weight:400;justify-c
 }
 @media(prefers-reduced-motion:reduce){.simple-nav:before,.employee-section-nav:before{transition:none}}
 .month-days{scroll-margin-bottom:112px}
+/* Opción C: círculo elevado que viaja hasta la pantalla elegida. */
+@media(max-width:960px){
+.simple-nav:before,.employee-section-nav:before{top:-22px;height:66px;border-radius:0;background:radial-gradient(circle 33px at 50% 50%,var(--primary) 27.5px,#fff 28.5px,#fff 32px,transparent 33px);filter:drop-shadow(0 5px 8px #0b2a2433)}
+.simple-nav button.active,.employee-section-nav [aria-pressed=true]{color:var(--primary)!important}
+.simple-nav .bottom-icon,.employee-section-nav button>svg{transition:transform 240ms cubic-bezier(.23,1,.32,1),color 160ms ease}
+.simple-nav button.active .bottom-icon,.employee-section-nav [aria-pressed=true]>svg{color:#fff!important;transform:translateY(-19px) scale(1.12)}
+}
+@media(prefers-reduced-motion:reduce){.simple-nav .bottom-icon,.employee-section-nav button>svg{transition:none}}
