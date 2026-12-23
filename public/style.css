@@ -251,9 +251,10 @@ html:has(body[data-login-screen]){scroll-padding-top:16px}
 @media(max-width:380px){.report-actions{flex-wrap:wrap}.report-actions>label{flex:1 0 100%}.report-actions>.btn{flex:1 0 100%;font-size:.875rem}.brand-text small{font-size:.6875rem;letter-spacing:-.01em}.seder-filter.is-compact label{gap:8px}}
 
 /* Identidad 2027: banda profunda con la marca, letra de imprenta hebrea y el mes como luaj. */
-@font-face{font-family:"Frank Ruhl";src:url(frank-latin.woff2) format("woff2");font-weight:300 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2212}
+@font-face{font-family:"Frank Ruhl";src:url(frank-latin.woff2) format("woff2");font-weight:300 900;font-display:swap;unicode-range:U+0000-002F,U+003A-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2212}
 @font-face{font-family:"Frank Ruhl";src:url(frank-hebrew.woff2) format("woff2");font-weight:300 900;font-display:swap;unicode-range:U+0307-0308,U+0590-05FF,U+200C-2010,U+20AA,U+25CC,U+FB1D-FB4F}
-:root{--brand-deep:#0f3a34;--thread:#d9b978;--display:"Frank Ruhl",Georgia,serif}
+:root{--brand-deep:#0f3a34;--thread:#d9b978;--display:"Frank Ruhl","Numeros",Georgia,serif;--numbers:"Numeros",Inter,system-ui,sans-serif}
+@font-face{font-family:"Numeros";src:url(numeros.woff2) format("woff2");font-weight:100 900;font-display:swap}
 h1,h2,.brand-text strong,.auth-brand strong,.time-large,.pay-total strong,.payment-net,.metric b,.day-pick strong,.month-score strong,.day-total strong,.sikum-metrics strong{font-family:var(--display);letter-spacing:-.01em}
 h1{font-weight:600}h2{font-weight:650}
 .panel h2,.performance h2,.sikum-shell h2{font-size:1.5rem;line-height:1.2}
@@ -370,3 +371,7 @@ button.install-row{width:100%;border:0;text-align:left;font-weight:400;justify-c
 .simple-nav button.active .bottom-icon,.employee-section-nav [aria-pressed=true]>svg{color:#fff!important;transform:translateY(-19px) scale(1.12)}
 }
 @media(prefers-reduced-motion:reduce){.simple-nav .bottom-icon,.employee-section-nav button>svg{transition:none}}
+
+/* Números: letra propia, limpia y redonda. */
+.time-large,.ring strong,.month-days b,.month-days small,.month-days button b,.legend-row b,.day-facts dd,.metric b,.pay-total strong,.payment-net,.payment-final strong,.payment-lines dd,.day-total strong,.sikum-metrics strong,.day-time b,.entry-meta strong,.today-group small,.today-group h3 b,.tab-count,.month-score strong{font-family:var(--numbers);font-variant-numeric:tabular-nums}
+.time-large{font-weight:500;font-size:4.75rem;letter-spacing:-.01em}.month-days b{font-weight:500}.ring strong,.metric b,.payment-net,.pay-total strong,.day-total strong,.sikum-metrics strong{font-weight:500;letter-spacing:0}
