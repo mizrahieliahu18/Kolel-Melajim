@@ -33,7 +33,7 @@ export function pdfReport(data,period,brand,closedAt){
  const total=data.reduce((n,e)=>n+(e.payment?.netCents||0),0);
  paragraph('Total a pagar: '+cash(total),true);
  table(['Empleado','Monto mensual','Faltas','Descuento','Pras','Total a pagar'],data.map(e=>[e.user.name,cash(e.payment?.baseCents),String(e.payment?.absences??'—'),cash(e.payment?.discountCents),cash(e.payment?.sikumBonusCents||0),cash(e.payment?.netCents)]),[133,85,35,85,85,100],'Pagos del mes');
- paragraph('Sin registro y no verificado no acreditan por sí solos una ausencia física. Los intentos no verificados no generan descuento automático.');
+ paragraph('Sin registro y no verificado no acreditan por sí solos una ausencia física. Un día sin verificar se descuenta si su justificativo no fue aceptado.');
  for(const employee of data){
   newPage('Registros de asistencia',employee.user.name);
   paragraph(employee.user.name,true);

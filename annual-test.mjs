@@ -77,7 +77,7 @@ try{
   for(const person of people){
    const data=d.data.find(x=>x.user.id===person.id),rows=expected[p.id].get(person.id);eq(data.rows.length,rows.length);
    for(const [j,r] of rows.entries()){eq(data.rows[j].day,r.day);eq(data.rows[j].status,r.status);eq(data.rows[j].entry,r.entry);if(['No verificado','Retardo'].includes(r.status))assert.ok(['','Aceptada'].includes(data.rows[j].incident?.status||''));else eq(data.rows[j].incident?.status||'',r.incident)}
-   const absence=rows.filter(r=>r.status==='Sin registro'&&!r.accepted).length,rate=person.rate+(person.n===2&&pi>=6?150000:0),units=person.start<=p.start?30:rows.length,base=Math.round(rate*units/30),discount=Math.min(base,Math.round(rate*absence/30));
+   const absence=rows.filter((r,j)=>r.status==='Sin registro'&&!r.accepted||r.status==='No verificado'&&r.day>='2026-12-24'&&data.rows[j].incident?.status!=='Aceptada').length,rate=person.rate+(person.n===2&&pi>=6?150000:0),units=person.start<=p.start?30:rows.length,base=Math.round(rate*units/30),discount=Math.min(base,Math.round(rate*absence/30));
    eq(data.payment.coveredDays,units);eq(data.payment.absences,absence);eq(data.payment.netCents,base-discount);eq(data.payment.payDate,p.length===30?p.end:p.nextPayDate);eq(data.payment.pendingClose,false);
    const punctual=rows.filter(r=>r.status==='Puntual').length,denom=rows.filter(r=>['Puntual','Retardo','Sin registro','No verificado'].includes(r.status)).length;eq(data.summary.percent,denom?Math.round(punctual*100/denom):null);total+=data.payment.netCents;
   }

@@ -140,18 +140,23 @@ function report(user,rows,failures,p,today,exceptions,policies){
  });
 }
 function summary(rows){const count=s=>rows.filter(r=>r.status===s).length;const punctual=count('Puntual'),late=count('Retardo'),absent=count('Sin registro'),unverified=count('No verificado'),paid=count('Shabat')+count('Festivo')+count('Vacaciones')+count('Descanso');const total=punctual+late+absent+unverified;return {punctual,late,absent,unverified,paid,unknown:count('Sin historial'),percent:total?Math.round(100*punctual/total):null}}
+// An unverified day is deducted unless the administrator accepts its explanation.
+// Earlier days were worked under the previous rule and keep it.
+const UNVERIFIED_DEDUCTION_FROM='2026-12-24';
+const deductsUnverified=day=>day>=UNVERIFIED_DEDUCTION_FROM;
+const deducted=(r,today)=>r.status==='Sin registro'?!r.incident||r.incident.status==='Rechazada':r.status==='No verificado'&&r.day<today&&deductsUnverified(r.day)&&r.incident?.status!=='Aceptada';
 function payment(user,rows,p,rates,policies,today){
  if(!currentInstitution().modules.payments)return null;
  if(!p.hebrew&&currentInstitution().calendar!=='civil')return null;
  const policy=policyFor(policies,p.start),divisor=policy.divisor;
  const rate=rates.find(r=>r.user_id===user.id&&r.effective_day<=p.start);
- const absent=rows.filter(r=>r.status==='Sin registro'&&(!r.incident||r.incident.status==='Rechazada')).length;
+ const absent=rows.filter(r=>deducted(r,today)).length;
  const whole=user.start_day<=p.start&&(!user.end_day||user.end_day>=p.end),units=whole?divisor:p.days.filter(day=>day>=user.start_day&&(!user.end_day||day<=user.end_day)).length;
  const base=rate?.amount_cents??null,coveredDays=Math.min(divisor,units),proportional=base===null?null:Math.round(base*coveredDays/divisor),discount=base===null?null:Math.min(proportional,Math.round(base*absent/divisor));
  const result={baseCents:base,coveredDays,partial:coveredDays!==divisor,proportionalCents:proportional,dailyCents:base===null?null:Math.round(base/divisor),discountCents:discount,netCents:base===null?null:proportional-discount};
  const trackingIncomplete=rows.some(r=>r.status==='Sin historial');
  const payDate=!p.hebrew?p.nextPayDate:policy.pay_rule==='day1'?p.nextPayDate:p.length===30?p.end:p.nextPayDate;
- return {...result,pendingIncidents:rows.filter(r=>r.incident?.status==='Pendiente').length,absences:absent,divisor,estimated:true,payDate,pendingClose:today<=p.end,trackingIncomplete,unverifiedPolicy:'No se descuenta'};
+ return {...result,pendingIncidents:rows.filter(r=>r.incident?.status==='Pendiente').length,absences:absent,divisor,estimated:true,payDate,pendingClose:today<=p.end,trackingIncomplete,unverifiedPolicy:'Se descuenta si el jefe no acepta el justificativo'};
 }
 async function reportEvents(e,p,user){
  // UTC audit times can belong to the following civil day. Filter by signed workday.
@@ -192,11 +197,11 @@ async function awardData(e,p,uid){
  return new Map(users.map(user=>[user.id,annotatedRows(user,recs.filter(x=>x.user_id===user.id),failures.filter(x=>x.user_id===user.id),p,today,exceptions,policies,schedules,incidents)]));
 }
 
-// An unverified attempt never costs pay, but the employee owes an explanation before the next arrival.
+// The employee owes an explanation for an unverified day before the next arrival.
 async function unjustifiedDay(e,a,today,policies){
  const from=civil(Math.floor(Date.parse(today+'T12:00:00Z')/86400000)-7),rows=await all(e,'SELECT day FROM verification_failures f WHERE user_id=? AND day>=? AND day<? AND NOT EXISTS(SELECT 1 FROM attendance WHERE user_id=f.user_id AND day=f.day) AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=f.user_id AND day=f.day) AND NOT EXISTS(SELECT 1 FROM period_closures WHERE f.day BETWEEN start_day AND end_day) ORDER BY day',a.id,from,today);
  if(!rows.length)return null;const exceptions=await exceptionsFor(e,{start:from,end:today},a.id);policies??=await policiesFor(e);
- return rows.find(x=>x.day>=a.start_day&&x.day>=a.tracking_start&&!dayException(a,x.day,exceptions,policies))?.day||null;
+ return rows.find(x=>deductsUnverified(x.day)&&x.day>=a.start_day&&x.day>=a.tracking_start&&!dayException(a,x.day,exceptions,policies))?.day||null;
 }
 async function api(r,e,ctx){
  const u=new URL(r.url),p=u.pathname,m=r.method;
@@ -465,12 +470,8 @@ async function api(r,e,ctx){
   if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
   const record=await one(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,day);if(record?.status==='Puntual')return fail('Llegada puntual ya acreditada',409);
   if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe un Onasim para ese día',409);
-  if(!record&&day<today&&await one(e,'SELECT 1 FROM verification_failures WHERE user_id=? AND day=?',a.id,day)){
-   // Unverified days carry no deduction, so the explanation is filed without asking the administrator to decide.
-   const at=new Date().toISOString();try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,at,'Aceptada',at,'Justificativo recibido. Sin descuento.',period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,at,'Justificativo de intento no verificado',a.id,day)])}catch{return fail('No se pudo guardar; vuelve a consultar',409)}
-   return json({ok:true,automatic:true});
-  }
-  const n=await noticeStatements(e,a.id,'Onasim pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+'\nPendiente de revisión. No se descuenta mientras está pendiente.',null,'admin','incidents');
+  const unverified=!record&&deductsUnverified(day)&&!!await one(e,'SELECT 1 FROM verification_failures WHERE user_id=? AND day=?',a.id,day);
+  const n=await noticeStatements(e,a.id,unverified?'Justificativo por revisar':'Onasim pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+(unverified?'\nSu llegada quedó sin verificar. Si no lo aceptas, ese día se descuenta.':'\nPendiente de revisión. No se descuenta mientras está pendiente.'),null,'admin','incidents');
   try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Onasim presentado',a.id,day),...n.statements])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
   if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));
   return json({ok:true});
@@ -665,11 +666,14 @@ async function api(r,e,ctx){
   }
   if(p==='/api/close'){
    if(period.end>=now.day||frozen)return fail('El periodo debe haber terminado y no estar cerrado',409);
-   if(incidents.some(i=>i.status==='Pendiente'))return fail('Hay Onasim pendientes de revisar',409);
+   // Unanswered explanations of unverified days do not hold the month open: they close as not accepted.
+   const unanswered=data.flatMap(x=>x.rows.filter(r=>r.status==='No verificado'&&deductsUnverified(r.day)&&r.incident?.status==='Pendiente').map(r=>({user:x.user.id,day:r.day,incident:r.incident}))),ignored=new Set(unanswered.map(x=>x.user+'|'+x.day)),closingNote='Sin respuesta al cerrar el mes: se descuenta.';
+   if(incidents.some(i=>i.status==='Pendiente'&&!ignored.has(i.user_id+'|'+i.day)))return fail('Hay Onasim pendientes de revisar',409);
    if(currentInstitution().modules.pras&&sikums.some(x=>x.status==='Pendiente de revisión'))return fail('Hay Pras pendientes de revisar. Apruébalos o solicita corrección antes de cerrar.',409);
    if(data.some(x=>x.user.start_day<=period.end&&x.payment?.baseCents===null))return fail('Faltan montos mensuales',409);
+   for(const x of unanswered)Object.assign(x.incident,{status:'Rechazada',review_note:closingNote});for(const x of data)if(x.payment)x.payment.pendingIncidents=0;
    const snapshot=JSON.stringify({brandName:(await branding(e)).name,data:data.map(x=>({...x,payment:{...x.payment,closed:true}}))}),at=new Date().toISOString(),integrity=await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([period.id,at,snapshot]));
-   await e.DB.batch([q(e,"INSERT INTO period_closures SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM incidents WHERE period=? AND status='Pendiente') AND (SELECT COUNT(*) FROM incidents WHERE period=?)=? AND (SELECT COUNT(*) FROM attendance WHERE day BETWEEN ? AND ?)=? AND (SELECT COUNT(*) FROM verification_failures WHERE day BETWEEN ? AND ?)=? AND (SELECT COALESCE(SUM(version),0) FROM sikum_submissions WHERE period=?)=? ON CONFLICT(period) DO NOTHING",period.id,at,snapshot,integrity,period.start,period.end,period.id,period.id,incidents.length,period.start,period.end,recs.length,period.start,period.end,failures.length,period.id,sikums.reduce((n,x)=>n+x.version,0)),q(e,"INSERT INTO audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM period_closures WHERE period=? AND integrity=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action='Cierre mensual' AND target=?)",random(),a.id,at,'Cierre mensual',period.id,integrity,period.id,integrity,period.id)]);
+   await e.DB.batch([...(unanswered.length?[q(e,"UPDATE incidents SET status='Rechazada',review_at=?,review_note=? WHERE status='Pendiente' AND period=? AND (user_id,day) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))",at,closingNote,period.id,JSON.stringify(unanswered.map(x=>[x.user,x.day])))]:[]),q(e,"INSERT INTO period_closures SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM incidents WHERE period=? AND status='Pendiente') AND (SELECT COUNT(*) FROM incidents WHERE period=?)=? AND (SELECT COUNT(*) FROM attendance WHERE day BETWEEN ? AND ?)=? AND (SELECT COUNT(*) FROM verification_failures WHERE day BETWEEN ? AND ?)=? AND (SELECT COALESCE(SUM(version),0) FROM sikum_submissions WHERE period=?)=? ON CONFLICT(period) DO NOTHING",period.id,at,snapshot,integrity,period.start,period.end,period.id,period.id,incidents.length,period.start,period.end,recs.length,period.start,period.end,failures.length,period.id,sikums.reduce((n,x)=>n+x.version,0)),q(e,"INSERT INTO audit SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM period_closures WHERE period=? AND integrity=?) AND NOT EXISTS(SELECT 1 FROM audit WHERE action='Cierre mensual' AND target=?)",random(),a.id,at,'Cierre mensual',period.id,integrity,period.id,integrity,period.id)]);
    const result=await closure(e,period);if(!result||result.closedAt!==at)return fail('El periodo cambió; vuelve a consultar',409);
    return json({ok:true,closedAt:at});
   }
