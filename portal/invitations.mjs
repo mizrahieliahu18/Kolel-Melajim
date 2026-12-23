@@ -1,0 +1,2 @@
+// Fingerprints of the single-use invitations. The codes themselves are only with the owner.
+export const invitations=new Set(["132e983b94ca2c4e8bc7641ebe924af137ed8d5ffe60d307df45cbf08384daa9","662441b6a69dd2990582b858ccbb2ea668762a1467db6b8383c790d88f002a2d","479689c6b034f0115bb8d5505be9f43f0db3ab17cdfaaed8562eb595ef46a6dd","634c528e3cc13fabdd0748101e809f031c7c220944c6a235f2e8ecca73e242b7","9f81f7ce2e9a8d6c60f0a097ee123d0269f3178cdd136f42240805626ef66df3","e1d560b79a85dafe2ff37f540cd76f496946451b7225d6ad1434a18a1d377b25"]);

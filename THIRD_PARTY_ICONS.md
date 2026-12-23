@@ -17,3 +17,7 @@ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+## Noto Sans Hebrew
+
+`hebrew-font.mjs` contiene un subconjunto de Noto Sans Hebrew para los reportes PDF. Copyright 2024 The Noto Project Authors (https://github.com/notofonts/hebrew). Licencia SIL Open Font License 1.1: https://scripts.sil.org/OFL

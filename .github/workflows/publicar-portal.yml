@@ -1,0 +1,62 @@
+name: Publicar portal independiente
+on:
+  push:
+    branches:
+      - plataforma/instituciones-configurables
+    paths:
+      - '.github/workflows/publicar-portal.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: portal-instituciones-publicacion
+  cancel-in-progress: false
+jobs:
+  publicar:
+    if: github.repository == 'mizrahieliahu18/Kolel-Melajim' && github.ref == 'refs/heads/plataforma/instituciones-configurables'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Validar antes de publicar (sin credenciales)
+        run: |
+          npm run test:self-service
+          node recovery-test.mjs
+      - name: Preparar configuración privada
+        env:
+          PORTAL_CONTACT: ${{ secrets.PORTAL_CONTACT }}
+        run: |
+          node --input-type=module -e 'import {writeFileSync} from "node:fs"; if(!process.env.PORTAL_CONTACT)process.exit(1); writeFileSync("portal-operador.json",JSON.stringify({slug:"instituciones",space_suffix:"kolelmelajim.workers.dev",contact:process.env.PORTAL_CONTACT}),{mode:0o600})'
+      - name: Publicar portal y dos cupos nuevos, sin modificar Kolel
+        env:
+          CLOUDFLARE_ACCOUNT_ID: '64fe2c23ffcccf1fbf86fb33428eae86'
+          CLOUDFLARE_API_TOKEN: ${{ secrets.PORTAL_CLOUDFLARE_TOKEN }}
+          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
+          TURNSTILE_SECRET: ${{ secrets.TURNSTILE_SECRET }}
+          PORTAL_MASTER_KEY: ${{ secrets.PORTAL_MASTER_KEY }}
+        run: |
+          test -n "$PORTAL_MASTER_KEY"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$TURNSTILE_SITE_KEY"
+          test -n "$TURNSTILE_SECRET"
+          node tools/portal.mjs --config portal-operador.json --cupos 2 --publicar
+      - name: Verificar disponibilidad sin ocupar cupos
+        run: |
+          node --input-type=module -e 'const url="https://portal-instituciones.kolelmelajim.workers.dev/api/config";const r=await fetch(url,{signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error("Portal no disponible");const d=await r.json();if(!d.ready||!d.available)throw Error("Portal sin cupos disponibles");console.log("Portal disponible y preparado para altas.")'
+      - name: Limpiar archivos privados temporales
+        if: always()
+        run: rm -rf instalaciones portal-operador.json
+
+# Diagnóstico seguro de la primera publicación.
+
+# Credencial dedicada al portal; no modifica el token de Kolel.
+
+# Comprobación de cupos desde el aprovisionador autenticado.
+
+# Esperar propagación y retomar cupos preparados sin republicarlos.
