@@ -48,7 +48,7 @@ El operador hace este paso una vez por institución. Los empleados y el jefe no 
 3. Preparar sin publicar: `node tools/institucion.mjs --config mi-institucion.json`.
 4. El operador configura `CLOUDFLARE_ACCOUNT_ID` y autoriza Wrangler, o usa `CLOUDFLARE_API_TOKEN` con permisos para Workers, D1 y sus secretos en esa cuenta.
 5. Publicar: `node tools/institucion.mjs --config mi-institucion.json --publicar`.
-6. Entregar al jefe únicamente el enlace privado de activación de `instalaciones/<slug>/ACCESO-PRIVADO.txt`. Allí crea su contraseña y configura su autenticador. Después puede habilitar huella o rostro en un dispositivo compatible, crear empleados y configurar red/ubicación.
+6. Entregar al jefe únicamente el enlace privado de activación de `instalaciones/<slug>/ACCESO-PRIVADO.txt`. Allí crea su contraseña y guarda su llave de repuesto. Después puede habilitar huella o rostro en un dispositivo compatible, crear empleados y configurar red/ubicación.
 
 Se crean recursos con prefijo `institucion-<slug>`. La herramienta se niega a reutilizar una base homónima de propiedad desconocida. Las actualizaciones reutilizan el estado privado y las claves; no reinicializan los valores ya modificados desde el panel. No ejecutar el despliegue genérico del proyecto para dar de alta clientes: usar siempre esta herramienta y su archivo generado.
 

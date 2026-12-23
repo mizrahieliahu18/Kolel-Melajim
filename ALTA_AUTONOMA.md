@@ -7,7 +7,7 @@ Implementada el 21 de diciembre de 2026 en la rama `plataforma/instituciones-con
 1. Abre el enlace general del portal.
 2. Escribe su nombre y elige un enlace, por ejemplo `/i/centro-de-estudios`.
 3. Completa la verificación de seguridad y recibe un espacio propio.
-4. Crea la cuenta del administrador con contraseña y autenticador.
+4. Crea la cuenta del administrador con una contraseña y guarda su llave de repuesto.
 5. Entra directamente al asistente: identidad, calendario, reglas y revisión final.
 6. Guarda y agrega a su equipo. Horarios, salarios, vacaciones y avisos propios quedan en Configuración.
 

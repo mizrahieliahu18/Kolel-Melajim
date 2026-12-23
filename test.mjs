@@ -21,7 +21,7 @@ let res=await call('login',{data:{username:'admin',password:'adminPassword123!',
 assert.ok(res.r.headers.get('set-cookie').startsWith('__Host-puntual=')&&res.r.headers.get('set-cookie').includes('HttpOnly')&&res.r.headers.get('set-cookie').includes('SameSite=Strict'));
 expect(await call('login',{data:{username:'admin',password:'adminPassword123!',code:adminCode}}),401);
 
-const admin=res.r.headers.get('set-cookie').split(';')[0];
+let admin=res.r.headers.get('set-cookie').split(';')[0];
 expect(await call('report'),401);
 expect(await call('export'),401);
 const asset=await worker.fetch(new Request(origin+'/'),env);assert.equal(asset.status,200);assert.ok(asset.headers.get('content-security-policy').includes("frame-ancestors 'none'"));
@@ -155,8 +155,12 @@ let adminLogin=expect(await call('passkey/login-options',{data:{}}),200);
 expect(await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1,1)}}),401);
 adminLogin=expect(await call('passkey/login-options',{data:{}}),200);
 const unlockedAdmin=await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1)}});assert.equal(expect(unlockedAdmin,200).user.role,'admin');
+
+// Una firma alterada no entra. Con la huella el jefe repone su contraseña y la huella sigue sirviendo.
+{const forged=expect(await call('passkey/login-options',{data:{}}),200),fake=adminAssertion(forged.options,2),bytes=Buffer.from(fake.response.signature,'base64url');bytes[bytes.length-1]^=1;fake.response.signature=bytes.toString('base64url');expect(await call('passkey/login-verify',{data:{id:forged.id,response:fake}}),401);expect(await call('recover-admin',{data:{fingerprint:{id:forged.id,response:fake},password:'adminPassword123!'}}),401);}
 const adminPkCookie=unlockedAdmin.r.headers.get('set-cookie').split(';')[0];expect(await call('report',{cookie:adminPkCookie}),200);
 expect(await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1)}}),401);
+{const c=expect(await call('passkey/login-options',{data:{}}),200),done=await call('recover-admin',{data:{fingerprint:{id:c.id,response:adminAssertion(c.options,2)},password:'adminPassword123!'}});assert.match(expect(done,200).key,/^[A-Z2-9-]{23}$/);expect(await call('report',{cookie:adminPkCookie}),401);admin=done.r.headers.get('set-cookie').split(';')[0];assert.equal(expect(await call('passkey/status',{cookie:admin}),200).registered,true);}
 expect(await call('passkey/remove',{cookie:admin,data:{password:'wrong'}}),401);
 expect(await call('passkey/remove',{cookie:admin,data:{password:'adminPassword123!'}}),200);
 expect(await call('report',{cookie:adminPkCookie}),401);
@@ -275,7 +279,7 @@ expect(await call('recover-admin',{data:{secret:'wrong',password:'newAdminPass12
 expect(await call('recover-admin',{data:{secret:env.SETUP_SECRET,password:'short',code:'000000'}}),400);
 expect(await call('recover-admin',{data:{secret:env.SETUP_SECRET,password:'newAdminPass123!',code:'badcode'}}),403);
 let recoveredAdmin;
-try{freeze(RealDate.now()+60000);const code=await totp(env.ADMIN_TOTP_SECRET,Math.floor(Date.now()/30000));const recovery=await call('recover-admin',{data:{secret:env.SETUP_SECRET,password:'newAdminPass123!',code}});expect(recovery,200);recoveredAdmin=recovery.r.headers.get('set-cookie').split(';')[0]}finally{globalThis.Date=RealDate}
+try{freeze(RealDate.now()+60000);const code=await totp(env.ADMIN_TOTP_SECRET,Math.floor(Date.now()/30000));const recovery=(db.exec("DELETE FROM attempts WHERE key LIKE 'recover%'"),await call('recover-admin',{data:{secret:env.SETUP_SECRET,password:'newAdminPass123!',code}}));expect(recovery,200);recoveredAdmin=recovery.r.headers.get('set-cookie').split(';')[0]}finally{globalThis.Date=RealDate}
 expect(await call('report',{cookie:admin}),401);
 expect(await call('report',{cookie:recoveredAdmin}),200);
 expect(await call('login',{data:{username:'admin',password:'adminPassword123!',code:'000000'}}),401);

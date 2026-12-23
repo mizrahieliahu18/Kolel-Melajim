@@ -73,8 +73,15 @@ async function current(e,r){
  if(now-a.last_seen>60000)await run(e,'UPDATE sessions SET last_seen=? WHERE id=?',now,id);
  return a
 }
-// Only keyed fingerprints are stored, and each recovery code works once.
-const recoveryPrint=(e,code)=>hmac(e.CODE_SECRET,'recovery-code:'+String(code||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,20));
+// Only a keyed fingerprint of the spare key is stored, and it works once.
+const recoveryPrint=(e,code)=>hmac(e.CODE_SECRET,'recovery-code:'+String(code||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,40));
+// Phones the administrator already used: there the password or the fingerprint is enough. Only keyed fingerprints are kept.
+const DEVICE_DAYS=180,devicePrint=(e,token)=>hmac(e.CODE_SECRET,'admin-device:'+token),validDevice=token=>typeof token==='string'&&/^[a-f0-9]{64}$/.test(token);
+async function knownDevices(e){return JSON.parse(await setting(e,'admin-devices')||'[]').filter(x=>x.at>Date.now()-DEVICE_DAYS*86400000)}
+const saveDevices=(e,list)=>run(e,"INSERT INTO settings VALUES('admin-devices',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(list.slice(-10)));
+async function deviceKnown(e,token){if(!validDevice(token))return false;const print=await devicePrint(e,token),list=await knownDevices(e);if(!list.some(x=>equal(x.id,print)))return false;await saveDevices(e,[...list.filter(x=>x.id!==print),{id:print,at:Date.now()}]);return true}
+async function trustDevice(e,only=false){const token=random();await saveDevices(e,[...(only?[]:await knownDevices(e)),{id:await devicePrint(e,token),at:Date.now()}]);return token}
+async function newSpareKey(e){const letters='ABCDEFGHJKMNPQRSTUVWXYZ23456789';let text='';while(text.length<20)for(const n of crypto.getRandomValues(new Uint8Array(32)))if(n<248&&text.length<20)text+=letters[n%31];const key=text.match(/.{5}/g).join('-');await run(e,"INSERT INTO settings VALUES('recovery-codes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify([await recoveryPrint(e,key)]));return key}
 async function recoveryCodeIndex(e,code){const saved=JSON.parse(await setting(e,'recovery-codes')||'[]'),print=await recoveryPrint(e,code);return saved.some(x=>equal(x,print))}
 async function useRecoveryCode(e,code){const before=await setting(e,'recovery-codes'),print=await recoveryPrint(e,code),saved=JSON.parse(before||'[]');if(!saved.some(x=>equal(x,print)))return false;return !!await one(e,"UPDATE settings SET value=? WHERE key='recovery-codes' AND value=? RETURNING key",JSON.stringify(saved.filter(x=>x!==print)),before)}
 async function verifyAdminCode(e,input){
@@ -195,6 +202,20 @@ async function consumeChallenge(e,u,id,kind,user=null,session=null){
  if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))return null;
  return one(e,'DELETE FROM passkey_challenges WHERE id=? AND kind=? AND origin=? AND expires>? AND user_id IS ? AND session_id IS ? RETURNING challenge',id,kind,u.origin,Date.now(),user,session)
 }
+// One fingerprint check for entering and for replacing a forgotten password.
+async function checkPasskey(e,u,b){
+ const ch=await consumeChallenge(e,u,b.id,'login');if(!ch)return {response:fail('Verificación vencida',401)};
+ const response=b.response;
+ if(!response||typeof response.id!=='string'||response.id.length>2048)return {response:fail('Credencial inválida',401)};
+ const key=await one(e,'SELECT * FROM passkeys WHERE id=?',response.id);
+ const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role IN ('employee','admin')",key.user_id):null;
+ if(!user||![passkeyHandle(e,user),user.id].some(x=>response.response?.userHandle===b64url(enc.encode(x))))return {response:fail('Credencial no reconocida',401)};
+ let checked;try{checked=await verifyAuthenticationResponse({response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,credential:{id:key.id,publicKey:from64(key.public_key),counter:key.counter}})}catch{return {response:fail('No se pudo validar la credencial',401)}}
+ if(!checked.verified||!checked.authenticationInfo.userVerified)return {response:fail('No se pudo validar la credencial',401)};
+ const updated=await one(e,'UPDATE passkeys SET counter=? WHERE id=? AND counter=? RETURNING id',checked.authenticationInfo.newCounter,key.id,key.counter);
+ if(!updated)return {response:fail('Credencial modificada, vuelve a intentar',409)};
+ return {user,keyId:key.id};
+}
 // Institutions share the portal domain, so the administrator's credential needs its own handle in each one.
 const passkeyHandle=(e,u)=>u.role==='admin'?'admin:'+hmac(e.CODE_SECRET,'passkey-user').slice(0,40):u.id;
 async function createSession(e,a){const t=random(),now=Date.now(),age=a.role==='admin'?14400:604800;
@@ -230,22 +251,23 @@ async function api(r,e,ctx){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   if(!await throttle(e,'setup-ip:'+visitor(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('Frase de activación incorrecta',403);
-  if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Autenticador pendiente de configurar',503);
-  return json({key:e.ADMIN_TOTP_SECRET,account:(await branding(e)).name+':admin'});
+  return json({ok:true});
  }
  if(p==='/api/activate'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   if(!await throttle(e,'activate-ip:'+visitor(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
-  const now=Math.floor(Date.now()/30000),code=String(b.code||'');
-  if(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code))))return fail('Código del autenticador incorrecto',403);
+  const now=Math.floor(Date.now()/30000),code=String(b.code||''),withApp=b.code!==undefined;
+  if(withApp&&(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code)))))return fail('Código del autenticador incorrecto',403);
   if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Contraseña: 8 a 128 caracteres');
   const hash=await password(e,b.password);
   const result=await one(e,"INSERT INTO staff(id,username,name,role,password) SELECT 'admin','admin','Administrador','admin',? WHERE NOT EXISTS(SELECT 1 FROM staff) RETURNING id",hash);
   if(!result)return fail('Ya configurado',409);
   await run(e,"INSERT INTO settings VALUES('branding',?) ON CONFLICT(key) DO NOTHING",JSON.stringify({name:'Kolel Melajim',logo:'/brand-icon.svg'}));
-  if((await setting(e,'onboarding'))==='{"pending":true}')return createSession(e,await one(e,"SELECT * FROM staff WHERE id='admin'"));
-  return json({ok:true});
+  if(!withApp)await run(e,"INSERT INTO settings VALUES('admin-app','off') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+  const access={key:await newSpareKey(e),device:await trustDevice(e,true)};
+  if((await setting(e,'onboarding'))==='{"pending":true}'){const session=await createSession(e,await one(e,"SELECT * FROM staff WHERE id='admin'"));return json({...access,ok:true},200,{'set-cookie':session.headers.get('set-cookie')})}
+  return json({...access,ok:true});
  }
  if(p==='/api/bootstrap'&&m==='POST'){
   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Falta configurar doble autenticación',503);
@@ -259,41 +281,26 @@ async function api(r,e,ctx){
   if(!await throttle(e,'passkey-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r)),40,300))return fail('Intenta más tarde',429);
   if(p.endsWith('options'))return json(await makeChallenge(e,u,'login',await generateAuthenticationOptions({rpID:u.hostname,userVerification:'required',timeout:90000})));
   if(p.endsWith('verify')){
-   const ch=await consumeChallenge(e,u,b.id,'login');if(!ch)return fail('Verificación vencida',401);
-   const response=b.response;
-   if(!response||typeof response.id!=='string'||response.id.length>2048)return fail('Credencial inválida',401);
-   const key=await one(e,'SELECT * FROM passkeys WHERE id=?',response.id);
-   const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role IN ('employee','admin')",key.user_id):null;
-   if(!user||![passkeyHandle(e,user),user.id].some(x=>response.response?.userHandle===b64url(enc.encode(x))))return fail('Credencial no reconocida',401);
-   let checked;try{checked=await verifyAuthenticationResponse({response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,credential:{id:key.id,publicKey:from64(key.public_key),counter:key.counter}})}catch{return fail('No se pudo validar la credencial',401)}
-   if(!checked.verified||!checked.authenticationInfo.userVerified)return fail('No se pudo validar la credencial',401);
-   const updated=await one(e,'UPDATE passkeys SET counter=? WHERE id=? AND counter=? RETURNING id',checked.authenticationInfo.newCounter,key.id,key.counter);
-   if(!updated)return fail('Credencial modificada, vuelve a intentar',409);
-   return createSession(e,user);
+   const found=await checkPasskey(e,u,b);return found.response||createSession(e,found.user);
   }
- }
- if(p==='/api/recover-authenticator'&&m==='POST'){
-  // Lost code app: the password plus one recovery code show the same key again, to add it to a new phone.
-  if(!await throttle(e,'recover:'+await hmac(e.CODE_SECRET,'recover-ip:'+visitor(r)),5,300)||!await throttle(e,'recover-all',30,3600))return fail('Demasiados intentos. Espera cinco minutos.',429);
-  const admin=await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1");
-  if(!admin||typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,admin.password)||!await useRecoveryCode(e,b.recovery))return fail('La contraseña o el código de recuperación no son correctos.',403,'recovery');
-  await audit(e,admin.id,'Recuperación de acceso',admin.id,'Clave de la app de códigos mostrada con contraseña y código de recuperación');
-  return json({key:e.ADMIN_TOTP_SECRET,account:(await branding(e)).name+':admin'});
  }
  if(p==='/api/recover-admin'&&m==='POST'){
   const ipKey=await hmac(e.CODE_SECRET,'recover-ip:'+visitor(r));
   if(!await throttle(e,'recover:'+ipKey,5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!await throttle(e,'recover-all',30,3600))return fail('Demasiados intentos. Intenta más tarde.',429);
-  const byCode=b.secret===undefined;
-  if(byCode?!await recoveryCodeIndex(e,b.recovery):!activationMatches(b.secret,e.SETUP_SECRET))return byCode?fail('El código de recuperación no es correcto o ya se usó.',403,'recovery'):fail('La frase privada de activación no es correcta.',403,'secret');
+  const byFinger=b.fingerprint!==undefined,byCode=!byFinger&&b.secret===undefined,how=byFinger?'la huella':byCode?'la llave de repuesto':'la frase de activación';
+  if(byFinger?!b.fingerprint||typeof b.fingerprint!=='object':byCode?!await recoveryCodeIndex(e,b.recovery):!activationMatches(b.secret,e.SETUP_SECRET))return byFinger?fail('No se pudo comprobar la huella.',403):byCode?fail('La llave no es correcta o ya se usó.',403,'recovery'):fail('La frase privada de activación no es correcta.',403,'secret');
   if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Escribe una contraseña de 8 a 128 caracteres.',400,'password');
   const admin=await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1");
   if(!admin)return fail('No hay un administrador activo que recuperar.',409);
-  if(!await verifyAdminCode(e,b.code))return fail('Código del autenticador incorrecto, vencido o ya usado. Espera el siguiente código.',403,'code');
-  if(byCode&&!await useRecoveryCode(e,b.recovery))return fail('El código de recuperación no es correcto o ya se usó.',403,'recovery');
+  // The spare key is enough by itself: 100 random bits, one use, replaced at once. The old phrase still needs the code app.
+  let keyId='';if(byFinger){const found=await checkPasskey(e,u,b.fingerprint);if(found.response)return found.response;if(found.user.id!==admin.id)return fail('Esa huella no es la del jefe.',403);keyId=found.keyId}
+  if(!byFinger&&!byCode&&await setting(e,'admin-app')!=='off'&&!await verifyAdminCode(e,b.code))return fail('Código del autenticador incorrecto, vencido o ya usado. Espera el siguiente código.',403,'code');
+  if(byCode&&!await useRecoveryCode(e,b.recovery))return fail('La llave no es correcta o ya se usó.',403,'recovery');
   const hash=await password(e,b.password),accountKey='login-account:'+await hmac(e.CODE_SECRET,'rate-user:admin|'+visitor(r)),loginIpKey='login-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r));await ensureNotifications(e);
-  await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',admin.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=?',admin.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con '+(byCode?'código de recuperación':'frase privada')+' y autenticador')]);
-  return createSession(e,{...admin,password:hash});
+  await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',admin.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=? AND id<>?',admin.id,keyId),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con '+how)]);
+  const alert=await noticeStatements(e,admin.id,'Se recuperó el acceso del jefe','Se cambió la contraseña '+'con '+how+'. Si no fuiste tú, cámbiala y crea otra llave en Ajustes.',admin.id,'admin');await e.DB.batch(alert.statements);
+  const session=await createSession(e,{...admin,password:hash});return json({key:await newSpareKey(e),device:await trustDevice(e,true)},200,{'set-cookie':session.headers.get('set-cookie')});
  }
  if(p==='/api/login'&&m==='POST'){
   const name=typeof b.username==='string'?b.username.trim().replace(/ +/g,' ').toLowerCase():'',pass=b.password;
@@ -305,13 +312,20 @@ async function api(r,e,ctx){
   const dummy='0'.repeat(64)+':'+'0'.repeat(64);
   const good=await verify(e,pass,a?.password||dummy);
   if(!a||!good)return fail('Usuario o contraseña incorrectos',401);
+  let device;
   if(a.role==='admin'){
-   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Doble autenticación no configurada',503);
-   if(!await verifyAdminCode(e,b.code))return fail('Código de seguridad incorrecto, vencido o ya usado',401);
+   // A new phone needs the spare key once (or the six digits, for whoever already uses a code app).
+   if(!await deviceKnown(e,b.device)){
+    const extra=String(b.code||'').trim(),digits=/^\d{6}$/.test(extra);
+    const second=await setting(e,'recovery-codes')?'llave':'codigo';
+    if(!extra)return json({error:'Es la primera vez en este teléfono. Escribe '+(second==='llave'?'tu llave de repuesto.':'el código de 6 números de tu app.'),field:'code',second},401);
+    if(!(digits?await verifyAdminCode(e,extra):await recoveryCodeIndex(e,extra)))return json({error:digits?'El código no es correcto, venció o ya se usó.':'La llave no es correcta.',field:'code',second},401);
+    device=await trustDevice(e);if(!digits){const alert=await noticeStatements(e,a.id,'Entraste desde un teléfono nuevo','Si no fuiste tú, cambia tu contraseña en Ajustes.',a.id,'admin');await e.DB.batch(alert.statements)}
+   }
   }
   const t=random(),now=Date.now(),age=a.role==='admin'?14400:604800;
   await e.DB.batch([q(e,'DELETE FROM attempts WHERE updated<?',now-86400000),q(e,'DELETE FROM sessions WHERE expires<=?',now),q(e,'INSERT INTO sessions VALUES(?,?,?,?,?)',await sha(t),a.id,now+age*1000,now,await version(e,a.role))]);
-  return json({user:person(a)},200,{'set-cookie':cookie(t,age)});
+  return json({user:person(a),...(device?{device}:{})},200,{'set-cookie':cookie(t,age)});
  }
  const account=await current(e,r);if(!account)return fail('Inicia sesión',401);
  const a=['/api/me','/api/checkin','/api/location-check','/api/incidents'].includes(p)?await scopedSeder(e,account,u.searchParams.get('seder')):account;
@@ -356,19 +370,18 @@ async function api(r,e,ctx){
    await e.DB.batch([q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,"DELETE FROM passkey_challenges WHERE user_id=?",a.id),q(e,'DELETE FROM sessions WHERE user_id=? AND id<>?',a.id,sid)]);await audit(e,a.id,'Revocar llaves de acceso',a.id,'');return json({ok:true});
   }
  }
- if(p==='/api/recovery-codes'&&m==='POST'){
+ if(p==='/api/spare-key'&&m==='POST'){
   if(a.role!=='admin')return fail('Sin permiso',403);
   if(!await throttle(e,'change:'+a.id,5,300))return fail('Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',429);
   if(typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,a.password))return fail('La contraseña no es correcta.',400,'password');
-  const letters='ABCDEFGHJKMNPQRSTUVWXYZ23456789',codes=Array.from({length:8},()=>{let text='';while(text.length<10)for(const n of crypto.getRandomValues(new Uint8Array(16)))if(n<248&&text.length<10)text+=letters[n%31];return text.slice(0,5)+'-'+text.slice(5)});
-  await run(e,"INSERT INTO settings VALUES('recovery-codes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(await Promise.all(codes.map(x=>recoveryPrint(e,x)))));await audit(e,a.id,'Códigos de recuperación',a.id,'Nuevos códigos creados; los anteriores ya no sirven');
-  return json({codes});
+  const key=await newSpareKey(e);await audit(e,a.id,'Llave de repuesto',a.id,'Llave nueva creada; la anterior ya no sirve');return json({key});
  }
  if(p==='/api/password'&&m==='POST'){
   if(typeof b.next!=='string'||b.next.length<8||b.next.length>128)return fail('La nueva contraseña debe tener entre 8 y 128 caracteres.',400,'next');
   if(!await throttle(e,'change:'+a.id,5,300))return fail('Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',429);
   if(typeof b.current!=='string'||b.current.length>128||!await verify(e,b.current,a.password))return fail('La contraseña actual no es correcta.',400,'current');
   const hash=await password(e,b.next);await ensureNotifications(e);
+  if(a.role==='admin'){const print=validDevice(b.device)?await devicePrint(e,b.device):'';await saveDevices(e,(await knownDevices(e)).filter(x=>x.id===print))}
   await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',a.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
 
@@ -450,7 +463,7 @@ async function api(r,e,ctx){
   const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
   const awardPolicy=a.role==='employee'?sederPras(await sederDirectory(e),a.id,await prasPolicy(e,p.id),p.start):await prasPolicy(e,p.id);
   const myPras=a.role==='employee'&&!frozen&&currentInstitution().modules.pras?(await sikumRows(e,p.id,a.id))[0]:null;
-  return json({accountId:account.id,...(a.role==='admin'?{recoveryCodes:JSON.parse(await setting(e,'recovery-codes')||'[]').length}:{}),sedarim:a.role==='employee'?await availableSeders(e,account,now.day):[],institutionName:(await branding(e)).name,pendingUnverified:a.role==='employee'?await unjustifiedDay(e,a,now.day,policies):null,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  return json({accountId:account.id,...(a.role==='admin'?{spareKey:JSON.parse(await setting(e,'recovery-codes')||'[]').length>0}:{}),sedarim:a.role==='employee'?await availableSeders(e,account,now.day):[],institutionName:(await branding(e)).name,pendingUnverified:a.role==='employee'?await unjustifiedDay(e,a,now.day,policies):null,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);
