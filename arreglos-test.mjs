@@ -32,18 +32,25 @@ const pay={amount_cents:3000000,salary_period:'2026-11'};
  const {createHmac}=await import('node:crypto'),old=createHmac('sha256',t.env.CODE_SECRET).update('network:2001:db8::7').digest('hex');t.db.prepare("DELETE FROM settings WHERE key LIKE 'network:%'").run();t.db.prepare('INSERT INTO settings VALUES(?,?)').run('network:'+old,JSON.stringify({name:'Anterior',hash:old}));
  const c=await t.login('eli');assert.equal((await t.call('me',undefined,c,200,'2001:db8::7')).network,true);assert.equal((await t.call('me',undefined,c,200,'2001:db8::8')).network,true);assert.equal(t.db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'network:%'").get().n,1);
 }
-{ // Día no verificado: justificativo obligatorio, aviso al jefe y descuento salvo que lo acepte.
- const run=async(month,decision)=>{
-  at(month+'-04T08:30:00-06:00');const t=institution({...civil,attendanceMode:'location'});let a=await t.admin();const id=await t.add(a,'ana',{amount_cents:3000000,salary_period:month}),d=n=>month+'-'+String(n).padStart(2,'0');t.db.prepare("INSERT INTO settings VALUES('geofence',?)").run(JSON.stringify({lat:19.4,lon:-99.1,radius:80}));await t.call('pras-policy',{mode:'punctuality',threshold:90,automatic:true},a);
-  let c=await t.login('ana');await t.call('checkin',{},c);assert.equal((await t.call('me',undefined,c)).payment.absences,0,'hoy todavía puede reintentar');
-  at(d(5)+'T08:30:00-06:00');c=await t.login('ana');const owed=month>='2026-12-24'.slice(0,7);let m=await t.call('me',undefined,c);assert.equal(m.pendingUnverified,owed?d(4):null);assert.equal(m.payment.absences,owed?1:0);
-  if(owed){assert.equal((await t.call('checkin',{},c,428)).unverified_day,d(4));await t.call('incidents',{day:d(4),reason:'Sin señal'},c);assert.match(t.db.prepare('SELECT body FROM notices').get().body,/Si no lo aceptas, ese día se descuenta/);assert.equal((await t.call('me',undefined,c)).payment.absences,1,'pendiente se descuenta')}
-  for(let n=5;n<=new RealDate(RealDate.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).getUTCDate();n++){if([0,6].includes(new RealDate(d(n)+'T12:00Z').getUTCDay()))continue;at(d(n)+'T08:30:00-06:00');c=await t.login('ana');const x=await t.call('checkin',{},c);await t.call('location-check',{token:x.token,lat:19.4,lon:-99.1,accuracy:10},c)}
+{ // Días sin verificar: regla del jefe, decisión por día y pendientes sin avisos.
+ const run=async({rule,decide,month='2027-02'})=>{
+  at(month+'-04T08:30:00-06:00');const t=institution({...civil,attendanceMode:'location'});let a=await t.admin();const id=await t.add(a,'ana',{amount_cents:3000000,salary_period:month}),d=n=>month+'-'+String(n).padStart(2,'0');t.db.prepare("INSERT INTO settings VALUES('geofence',?)").run(JSON.stringify({lat:19.4,lon:-99.1,radius:80}));await t.call('pras-policy',{mode:'punctuality',threshold:80,automatic:true},a);
+  let c=await t.login('ana');await t.call('checkin',{},c);
+  at(d(5)+'T08:30:00-06:00');c=await t.login('ana');const owed=month>='2026-12';assert.equal((await t.call('me',undefined,c)).pendingUnverified,owed?d(4):null);
+  if(owed){assert.equal((await t.call('checkin',{},c,428)).unverified_day,d(4));await t.call('incidents',{day:d(4),reason:'Sin señal'},c);assert.ok(!t.db.prepare("SELECT 1 FROM sqlite_master WHERE name='notices'").get()||!t.db.prepare('SELECT 1 FROM notices').get(),'sin avisos')}
+  for(let n=5;n<=new RealDate(RealDate.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).getUTCDate();n++){if(n===9||[0,6].includes(new RealDate(d(n)+'T12:00Z').getUTCDay()))continue;at(d(n)+'T'+(n===10?'09:30':'08:30')+':00-06:00');c=await t.login('ana');const reason=n===10?'Tráfico':undefined,x=await t.call('checkin',{reason},c);await t.call('location-check',{reason,token:x.token,lat:19.4,lon:-99.1,accuracy:10},c)}
   const next=new RealDate(RealDate.UTC(Number(month.slice(0,4)),Number(month.slice(5)),1)).toISOString().slice(0,7);at(next+'-02T08:30:00-06:00');a=await t.admin();
-  if(decision)await t.call('incidents/review',{id,day:d(4),status:decision},a);
-  await t.call('close',{period:month},a);return (await t.call('report?period='+month,undefined,a)).data[0]};
- for(const [decision,absences,status,percent] of [['Aceptada',0,'Aceptada',100],['Rechazada',1,'Rechazada',94.12],[null,1,'Rechazada',94.12]]){const x=await run('2027-02',decision),day=x.rows.find(r=>r.status==='No verificado');assert.equal(x.payment.absences,absences);assert.equal(x.payment.discountCents,absences*100000);assert.equal(day.incident.status,status);assert.equal(x.payment.sikumStatus,'Aprobado');assert.equal(x.payment.prasQualification.percent,percent)}
- const before=(await run('2026-11')).payment;assert.equal(before.absences,0,'los días anteriores conservan su regla');
+  const now=async()=>(await t.call('report?period='+month,undefined,a)).data[0].payment.absences;
+  if(owed&&rule===undefined&&!decide){await t.call('close',{period:month},a,409);return}
+  if(rule!==undefined)await t.call('unverified-rule',{deduct:rule},a);
+  if(decide){await t.call('absences/decide',{period:month,items:[[id,d(5)]],deduct:true},a,409);for(const [day,deduct] of decide){const before=await now();await t.call('absences/decide',{period:month,items:[[id,d(day)]],deduct},a);assert.ok(Math.abs(await now()-before)<=1)}}
+  assert.equal((await t.call('report?period='+next,undefined,a)).previousOpen.id,month);
+  await t.call('close',{period:month},a);await t.call('absences/decide',{period:month,items:[[id,d(9)]],deduct:false},a,409);assert.equal((await t.call('report?period='+next,undefined,a)).previousOpen,null);
+  const x=(await t.call('report?period='+month,undefined,a)).data[0];assert.ok(x.rows.every(r=>r.incident?.status!=='Pendiente'));assert.equal(x.payment.discountCents,x.payment.absences*100000);assert.equal(x.payment.sikumStatus,'Aprobado');return x.payment.absences};
+ // Falta del día 9: se descuenta por defecto. Día 4 sin verificar: según regla o decisión.
+ assert.equal(await run({}),undefined);assert.equal(await run({rule:true}),2);assert.equal(await run({rule:false}),1);
+ assert.equal(await run({rule:true,decide:[[4,false]]}),1);assert.equal(await run({rule:false,decide:[[4,true],[9,false]]}),1);assert.equal(await run({decide:[[4,false],[9,false]]}),0);assert.equal(await run({rule:true,decide:[[4,true],[4,false],[9,false]]}),0);
+ assert.equal(await run({month:'2026-11'}),1,'los días anteriores conservan su regla');
 }
 for(const total of [15,45]){ // Todos reciben: avisos generales, inicio de horario, límite y avisos propios.
  at('2026-11-03T07:00:00-06:00');const t=institution(civil);let a=await t.admin();await t.call('notifications',undefined,a);for(let i=0;i<total;i++){const id=await t.add(a,'emp'+i),d=device(total+'-'+i);t.db.prepare('INSERT INTO push_subscriptions VALUES(?,?,?,?)').run(d.endpoint,id,JSON.stringify(d),'x')}
@@ -72,4 +79,4 @@ for(const total of [15,45]){ // Todos reciben: avisos generales, inicio de horar
 { // Un nombre en hebreo se dibuja en el PDF.
  at('2026-11-03T07:00:00-06:00');const t=institution(),a=await t.admin();await t.add(a,'heb',{name:'אברהם כהן',weekdays:'0,1,2,3,4'});const pdf=(await t.call('report-pdf',undefined,a)).toString('latin1');assert.ok(pdf.includes('/Identity-H'));assert.ok(!/\(\?+ \?+\) Tj/.test(pdf));
 }
-console.log('Arreglos: bajas proporcionales, monto olvidado, IPv6, justificativo con aviso y descuento, avisos para todos, Sedarim editables, llaves separadas, espacio y PDF hebreo comprobados.');
+console.log('Arreglos: bajas proporcionales, monto olvidado, IPv6, regla y decisión de días sin verificar, avisos para todos, Sedarim editables, llaves separadas, espacio y PDF hebreo comprobados.');

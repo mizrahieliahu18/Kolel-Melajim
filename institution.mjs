@@ -4,7 +4,7 @@ const context=new AsyncLocalStorage();
 export const institutionDefaults={timezone:'America/Mexico_City',calendar:'hebrew',currency:'MXN',locale:'es-MX',theme:'forest',primary:'#12634f',secondary:'#85642b',modules:{payments:true,pras:true,biometrics:true},divisor:30,payDay:1,workdays:'0,1,2,3,4,5',holidays:'chol_purim',lateReason:true,attendanceMode:'either'};
 export const themePresets={forest:{primary:'#12634f',secondary:'#85642b'},navy:{primary:'#174b85',secondary:'#956713'},plum:{primary:'#713b76',secondary:'#845f18'},slate:{primary:'#354c60',secondary:'#806021'}};
 export const currentInstitution=()=>context.getStore()?.config||institutionDefaults;
-export async function institution(e){const row=await e.DB.prepare('SELECT value FROM settings WHERE key=?').bind('institution').first();const saved=row?JSON.parse(row.value):{};return {...institutionDefaults,...saved,modules:{...institutionDefaults.modules,...saved.modules}}}
+export async function institution(e){const {results}=await e.DB.prepare("SELECT key,value FROM settings WHERE key IN ('institution','unverified-rule')").all(),read=key=>{const row=results.find(x=>x.key===key);return row?JSON.parse(row.value):null},saved=read('institution')||{};return {...institutionDefaults,...saved,modules:{...institutionDefaults.modules,...saved.modules},unverified:read('unverified-rule')||[]}}
 export async function withInstitution(e,callback){return context.run({config:await institution(e),queries:0,providers:0},()=>callback(trackedEnv(e)))}
 export function validateInstitution(input){
  if(!input||typeof input!=='object')throw Error('Configuración inválida.');

@@ -40,7 +40,7 @@ assert.equal((await getPortal('/i/uno/api/logout',{},both,'https://evil.test')).
 const logout=await getPortal('/i/uno/api/logout',{},both);assert.equal(logout.status,200);assert.match(logout.headers.get('set-cookie'),/^__Secure-sedarim-uno=;/);assert.equal((await verify('dos')).institutionName,'Instituto Dos');
 const html=await getPortal('/i/dos/');assert.equal(html.status,200);const content=await html.text();assert.match(content,/href="\/sedarim.webmanifest"/);assert.match(content,/src="\/i\/dos\/app.js"/);
 assert.equal((await getPortal('/i/dos')).headers.get('location'),'/i/dos/');assert.equal((await getPortal('/api/workspace?slug=dos')).status,200);assert.equal((await getPortal('/api/workspace?slug=missing')).status,404);
-assert.equal((await getPortal('/app/')).status,200);assert.equal((await getPortal('/api/workspace?slug=kolel-melajim')).status,200);const km=await getPortal('/i/kolel-melajim/api/login',{username:'mendel',password:'Employee password!'});assert.equal(km.status,200);
+assert.equal((await getPortal('/app/')).status,200);assert.equal((await getPortal('/api/workspace?slug=kolel-melajim')).status,200);const km=await getPortal('/i/kolel-melajim/?avisos=1');assert.equal(km.status,302);assert.equal(km.headers.get('location'),'https://puntual-institucion.kolelmelajim.workers.dev/?avisos=1');assert.equal((await getPortal('/i/kolel-melajim/api/login',{username:'mendel',password:'x'})).status,410);assert.match(await (await getPortal('/i/kolel-melajim/sw.js')).text(),/unsubscribe/);
 console.log('PASS Sedarim: real institution APIs, independent sessions and logout, origin check, manifest and scoped assets, private lookup.');
 if(process.argv.includes('--browser')){
  const {createRequire}=await import('node:module'),require=createRequire(import.meta.url),{chromium}=require('../ui-tools/node_modules/playwright-core'),portable=require('../ui-tools/node_modules/@sparticuz/chromium');const browser=await chromium.launch({executablePath:await portable.executablePath(),args:portable.args});
@@ -61,12 +61,6 @@ if(process.argv.includes('--browser')){
  await page.screenshot({path:'tmp/sedarim-selector.png'});
  await page.locator('.space').filter({hasText:'Instituto Uno'}).click();await page.waitForURL('**/i/uno/');await page.waitForSelector('#logout');assert.equal(await page.locator('#brandName').innerText(),'Instituto Uno');assert.deepEqual(errors,[]);
  console.log('PASS browser: logins, switcher, two remembered institutions and return without reauthentication.');
- await page.goto(base+'/i/kolel-melajim/');await page.locator('#loginForm [name=username]').fill('mendel');await page.locator('#loginForm [name=password]').fill('Employee password!');await page.locator('#loginForm button[type=submit], #loginForm button:not([type=button])').first().click();
- await page.locator('[data-seder]').filter({hasText:'Seder tarde'}).click();await page.waitForFunction(()=>document.querySelector('[data-seder][aria-pressed=true]')?.textContent.includes('Seder tarde'));
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
- await page.screenshot({path:'tmp/seder-employee.png'});
- assert.deepEqual(errors,[]);
- console.log('PASS browser multi-Seder selection, mobile layout and existing institution access.');
 
  }finally{await browser.close()}
 }

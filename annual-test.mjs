@@ -30,7 +30,7 @@ function expectedHoliday(p,i){const m=Number(p.id.slice(-2)),d=i+1;return (m===7
 try{
  freeze(first);
  await call('bootstrap',{secret:env.SETUP_SECRET,password});
- let admin=await login('admin',true);await call('branding',{name:'Kolel Melajim · SIMULACIÓN FICTICIA'},admin);
+ let admin=await login('admin',true);await call('unverified-rule',{deduct:true},admin);await call('branding',{name:'Kolel Melajim · SIMULACIÓN FICTICIA'},admin);
  await call('network',{},admin);await call('geofence',{lat:19.4,lon:-99.1,accuracy:5,radius:80},admin);
  for(let n=0;n<10;n++){const username='sim'+String(n).padStart(2,'0');const start=n===9?periods[0].days[15]:first;await call('staff',{name:'Empleado ficticio '+String(n+1).padStart(2,'0'),username,password,entry:'09:00',grace:5,start_day:start},admin);people.push({username,start,rate:900000+n*125000,n,cookie:'',loginDate:0})}
  const staff=(await call('staff',undefined,admin)).staff;for(const person of people){person.id=staff.find(x=>x.username===person.username).id;await call('pay-rate',{id:person.id,period:periods[0].id,amount_cents:person.rate},admin)}
@@ -69,14 +69,13 @@ try{
   }
   freeze(p.nextPayDate,'16:00:00');admin=await login('admin',true);
   let d=await call('report?period='+p.id,undefined,admin);
-  if(d.data.some(x=>x.rows.some(r=>r.incident?.status==='Pendiente')))await call('close',{period:p.id},admin,409);
+  if(d.data.some(x=>x.rows.some(r=>r.status==='Sin registro'&&r.incident?.status==='Pendiente')))await call('close',{period:p.id},admin,409);
   for(const person of people){const rows=expected[p.id].get(person.id);for(const r of rows.filter(x=>x.incident&&x.status==='Sin registro'))await call('incidents/review',{id:person.id,day:r.day,status:r.incident,note:'Resolución ficticia al cierre'},admin)}
-  await call('incidents/accept-all',{period:p.id},admin);
   d=await call('report?period='+p.id,undefined,admin);eq(d.data.length,10);
   let total=0;
   for(const person of people){
    const data=d.data.find(x=>x.user.id===person.id),rows=expected[p.id].get(person.id);eq(data.rows.length,rows.length);
-   for(const [j,r] of rows.entries()){eq(data.rows[j].day,r.day);eq(data.rows[j].status,r.status);eq(data.rows[j].entry,r.entry);if(['No verificado','Retardo'].includes(r.status))assert.ok(['','Aceptada'].includes(data.rows[j].incident?.status||''));else eq(data.rows[j].incident?.status||'',r.incident)}
+   for(const [j,r] of rows.entries()){eq(data.rows[j].day,r.day);eq(data.rows[j].status,r.status);eq(data.rows[j].entry,r.entry);if(['No verificado','Retardo'].includes(r.status))assert.ok(['','Aceptada','Pendiente'].includes(data.rows[j].incident?.status||''));else eq(data.rows[j].incident?.status||'',r.incident)}
    const absence=rows.filter((r,j)=>r.status==='Sin registro'&&!r.accepted||r.status==='No verificado'&&r.day>='2026-12-24'&&data.rows[j].incident?.status!=='Aceptada').length,rate=person.rate+(person.n===2&&pi>=6?150000:0),units=person.start<=p.start?30:rows.length,base=Math.round(rate*units/30),discount=Math.min(base,Math.round(rate*absence/30));
    eq(data.payment.coveredDays,units);eq(data.payment.absences,absence);eq(data.payment.netCents,base-discount);eq(data.payment.payDate,p.length===30?p.end:p.nextPayDate);eq(data.payment.pendingClose,false);
    const punctual=rows.filter(r=>r.status==='Puntual').length,denom=rows.filter(r=>['Puntual','Retardo','Sin registro','No verificado'].includes(r.status)).length;eq(data.summary.percent,denom?Math.round(punctual*100/denom):null);total+=data.payment.netCents;
