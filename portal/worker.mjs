@@ -13,14 +13,6 @@ const legacySlug='kolel-melajim';
 async function lookupSpace(e,slug){if(slug===legacySlug)return e.SPACE_kolel_melajim?{id:legacySlug,name:'Kolel Melajim',url:'https://puntual-institucion.kolelmelajim.workers.dev'}:null;return q(e,"SELECT id,url,name FROM spaces WHERE slug=? AND status='assigned'",slug).first()}
 async function activation(e,space){return {name:space.name,workspace:'/i/'+space.slug,activation:(e[slotBinding(space.id)]?'/i/'+space.slug+'/activar':space.url+'/activar')+'#activar='+encodeURIComponent(await vault(e,space.secret_box,false))+'&nombre='+encodeURIComponent(space.name)}}
 function spaceURL(e,value){const u=new URL(value),suffix=e.ALLOWED_SPACE_SUFFIX;if(u.protocol!=='https:'||u.username||u.password||u.port||u.pathname!=='/'||u.search||u.hash||!suffix||!u.hostname.endsWith('.'+suffix)||!u.hostname.startsWith('institucion-'))throw Error('La dirección no pertenece a una instalación autorizada.');return u.origin}
-// Kolel Melajim keeps the app its people already installed, so its place here only leads to that address.
-// Phones that opened it from the portal drop that copy, which avoids duplicate notifications.
-function legacyDoor(u,space,slug){
- const base='/i/'+slug,tail=u.pathname.slice(base.length+1);
- if(tail==='sw.js')return new Response("self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',event=>event.waitUntil((async()=>{try{await (await self.registration.pushManager?.getSubscription())?.unsubscribe()}catch{}await self.registration.unregister()})()));",{headers:{...headers,'Content-Type':'text/javascript; charset=utf-8'}});
- if(tail.startsWith('api/'))return failure('Abre Kolel Melajim desde su propia aplicación.',410);
- return new Response(null,{status:302,headers:{...headers,Location:space.url+'/'+tail+u.search}});
-}
 async function handle(r,e){
  const u=new URL(r.url),path=u.pathname;
  const icon=path.match(/^\/sedarim-(192|512)\.png$/);if(icon&&['GET','HEAD'].includes(r.method))return new Response(r.method==='HEAD'?null:Uint8Array.from(atob(iconPng[icon[1]]),c=>c.charCodeAt(0)),{headers:{...headers,'Content-Type':'image/png','Cache-Control':'public, max-age=86400'}});
@@ -59,7 +51,7 @@ async function handle(r,e){
   if(!space)return failure('Se asignó el último espacio disponible. Intenta más adelante.',503);
   return json(await activation(e,space),201);
  }
- if(path.startsWith('/i/')){const slug=path.split('/')[2];if(!validSlug(slug))return failure('Institución no encontrada.',404);const space=await lookupSpace(e,slug);if(!space)return failure('Institución no encontrada.',404);if(slug===legacySlug)return legacyDoor(u,space,slug);const response=await workspaceRequest(r,e,space,slug,headers);if(response)return response;if(path==='/i/'+slug&&r.method==='GET')return new Response(null,{status:302,headers:{...headers,Location:space.url}});return failure('Esta institución todavía no está disponible en Sedarim.',503)}
+ if(path.startsWith('/i/')){const slug=path.split('/')[2];if(!validSlug(slug))return failure('Institución no encontrada.',404);const space=await lookupSpace(e,slug);if(!space)return failure('Institución no encontrada.',404);const response=await workspaceRequest(r,e,space,slug,headers);if(response)return response;if(path==='/i/'+slug&&r.method==='GET')return new Response(null,{status:302,headers:{...headers,Location:space.url}});return failure('Esta institución todavía no está disponible en Sedarim.',503)}
  if(path==='/api/workspace'&&r.method==='GET'){const slug=u.searchParams.get('slug');if(!validSlug(slug||''))return failure('Escribe el enlace de la institución.',400);const space=await lookupSpace(e,slug);return space&&e[slotBinding(space.id)]?json({slug,name:space.name,url:'/i/'+slug+'/'}):failure('Institución no encontrada.',404)}
  if(path==='/app'||path==='/app/'){if(!['GET','HEAD'].includes(r.method))return failure('Método no autorizado.',405);const res=await e.ASSETS.fetch(new Request(new URL('/sedarim.html',u.origin),r));return new Response(res.body,{status:res.status,headers:{...Object.fromEntries(res.headers),...headers}})}
 

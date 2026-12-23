@@ -221,7 +221,7 @@ async function api(r,e,ctx){
  const parsed=m==='POST'?await bodyJSON(r,['/api/branding','/api/onboarding'].includes(p)?1100000:p.startsWith('/api/passkey/')?32000:['/api/schedules','/api/custom-notices','/api/seders'].includes(p)?20000:p==='/api/absences/decide'?40000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
  if(p==='/api/version'&&m==='GET')return json({version:e.APP_VERSION||'local'});
  if(p==='/api/enrollment-status'&&m==='GET')return json({available:(await setting(e,'onboarding'))==='{"pending":true}'&&!(await one(e,'SELECT 1 FROM staff LIMIT 1'))});
- if(p==='/api/branding'&&m==='GET')return json(await branding(e));
+ if(p==='/api/branding'&&m==='GET')return json({...await branding(e),...(e.PORTAL?{switcher:HOME_SLUG}:{})});
  if(p==='/api/setup-info'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   if(!await throttle(e,'setup-ip:'+visitor(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
@@ -756,6 +756,14 @@ export async function remindPending(e){
 }
 async function serveRequest(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);if(['/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(path)){const brand=await branding(e);const png=path==='/icon-192.png'?(brand.icon_small||brand.icon_png):brand.icon_png;if(png)return new Response(Uint8Array.from(atob(png.split(',')[1]),c=>c.charCodeAt(0)),{headers:{...SECURITY,'Content-Type':'image/png','Cache-Control':'no-cache'}})}if(path==='/theme.css')return new Response(themeCSS(currentInstitution()),{headers:{...SECURITY,'Content-Type':'text/css','Cache-Control':'no-cache'}});if(path==='/manifest.json'){const brand=await branding(e);return json({id:'/',name:brand.name,short_name:brand.name,start_url:'/',scope:'/',display:'standalone',background_color:'#ffffff',theme_color:currentInstitution().primary,icons:[...(brand.icon_small?[{src:'/icon-192.png',sizes:'192x192',type:'image/png',purpose:'any'}]:[]),...(brand.icon_png?[{src:'/icon-512.png',sizes:'512x512',type:'image/png',purpose:'any'}]:[]),{src:'/app-icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any'}]})}if(path==='/app-icon.svg'){const brand=await branding(e),initials=brand.name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').replace(/[^A-Za-z0-9א-ת]/g,'');const logo=typeof brand.logo==='string'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(brand.logo)||['/brand-icon.svg','/app-icon.svg'].includes(brand.logo)&&brand.logo!=='/app-icon.svg'?'<image href="'+brand.logo+'" x="32" y="32" width="448" height="448" preserveAspectRatio="xMidYMid meet"/>':'<text x="256" y="310" fill="white" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="180">'+initials+'</text>';return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="100" fill="'+currentInstitution().primary+'"/>'+logo+'</svg>',{headers:{...SECURITY,'Content-Type':'image/svg+xml','Cache-Control':'no-cache'}})}if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);let res=await e.ASSETS.fetch(r);if(['/','/index.html','/activar','/activar.html','/offline.html'].includes(path)&&res.headers.get('content-type')?.includes('text/html')){const brand=await branding(e),safe=brand.name.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));res=new Response((await res.text()).replaceAll('Kolel Melajim',safe).replaceAll('/brand-icon.svg','/app-icon.svg'),{status:res.status,headers:{'content-type':'text/html; charset=utf-8'}})}const headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual',r.method,new URL(r.url).pathname,err?.name,String(err?.message||'').slice(0,200));return fail('Error del servidor',500)}}
 
+// The installed Kolel app also opens the person's other institutions, so nobody needs a second app.
+const HOME_SLUG='kolel-melajim';
+const sharedPath=path=>/^\/(i\/|app\/?$|api\/workspace$|sedarim\.(html|js|css|webmanifest)$|sedarim-(192|512)\.png$)/.test(path);
+function otherInstitutions(r,e){
+ const u=new URL(r.url),home='/i/'+HOME_SLUG;
+ if(u.pathname===home||u.pathname.startsWith(home+'/'))return new Response(null,{status:302,headers:{...SECURITY,'Cache-Control':'no-store',Location:'/'+u.pathname.slice(home.length+1)+u.search}});
+ return e.PORTAL.fetch(r);
+}
 export default {
  scheduled(event,e,ctx){ctx.waitUntil(withInstitution(e,async scoped=>{
   if((await setting(scoped,'onboarding'))==='{"pending":true}')return;
@@ -767,5 +775,5 @@ export default {
    return {...config,workday:day>=user.start_day&&!dayException(user,day,exceptions,policies),registered:attendance.some(x=>x.user_id===user.id)};
   }});
  }))},
- async fetch(r,e,ctx){try{return await withInstitution(e,scoped=>serveRequest(r,scoped,ctx))}catch(err){console.error('Configuración no disponible',err?.name,String(err?.message||'').slice(0,200));return fail('No se pudo cargar la configuración. Intenta nuevamente.',503)}}
+ async fetch(r,e,ctx){try{if(e.PORTAL&&sharedPath(new URL(r.url).pathname))return await otherInstitutions(r,e);return await withInstitution(e,scoped=>serveRequest(r,scoped,ctx))}catch(err){console.error('Configuración no disponible',err?.name,String(err?.message||'').slice(0,200));return fail('No se pudo cargar la configuración. Intenta nuevamente.',503)}}
 };

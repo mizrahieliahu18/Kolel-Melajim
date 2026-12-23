@@ -28,7 +28,7 @@ try{
  updates.push({id:'kolel-melajim',name:legacyName,database_name:'puntual',database_id:legacyDB,legacy:true});
  mkdirSync('instalaciones/actualizacion',{recursive:true,mode:0o700});
  for(const {name,database_name,database_id,legacy} of updates){
-  const config={name,account_id:account,main:'../../worker.mjs',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],workers_dev:true,preview_urls:false,assets:{directory:'../../public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name,database_id}],triggers:{crons:['* * * * *']},vars:{APP_VERSION:version,...(legacy?{}:{PUSH_CONTACT:contact})}};
+  const config={name,account_id:account,main:'../../worker.mjs',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],workers_dev:true,preview_urls:false,assets:{directory:'../../public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name,database_id}],...(legacy?{services:[{binding:'PORTAL',service:portal}]}:{}),triggers:{crons:['* * * * *']},vars:{APP_VERSION:version,...(legacy?{}:{PUSH_CONTACT:contact})}};
   const file='instalaciones/actualizacion/'+name+'.json';writeFileSync(file,JSON.stringify(config),{mode:0o600});
   stage='despliegue de instalación';
   const check=async()=>{try{const r=await fetch('https://'+name+'.kolelmelajim.workers.dev/api/version',{signal:AbortSignal.timeout(10000),cache:'no-store'});return r.ok&&(await r.json()).version===version}catch{return false}};

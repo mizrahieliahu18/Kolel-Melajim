@@ -9,6 +9,9 @@ self.addEventListener('fetch',event=>{
  event.respondWith(fetch(event.request,{cache:'no-store'}).catch(()=>caches.open(CACHE).then(c=>c.match(BASE+'offline.html'))));
 });
 
+// Several institutions can share one installed app; only touch the windows that belong to this one.
+const workspaceOf=path=>path.match(/^\/i\/[a-z0-9-]+\//)?.[0]||(path==='/app/'?'/app/':'/');
+const ownWindow=c=>{const url=new URL(c.url);return url.origin===self.location.origin&&workspaceOf(url.pathname)===BASE};
 function prasDestination(period){return '/?pras=1'+(/^H5[0-9]{3}-(0[1-9]|1[0-3])$/.test(period||'')?'&period='+encodeURIComponent(period):'')}
 async function currentAccount(){try{const response=await fetch(BASE+'api/me',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(5000)});return response.ok?await response.json():null}catch{return null}}
 // A notification tap hands off a short-lived, single-use intent through this worker.
@@ -16,7 +19,7 @@ const checkinIntents=new Map();
 function queueCheckinIntent(intent){for(const [key,value] of checkinIntents)if(value.expiresAt<Date.now())checkinIntents.delete(key);const ticket=crypto.randomUUID();checkinIntents.set(ticket,{...intent,expiresAt:Date.now()+120000});return ticket}
 async function openDestination(url,intent=null){
  const destination=new URL(BASE+url.replace(/^\//,''),self.location.origin),ticket=intent?queueCheckinIntent(intent):'';if(ticket)destination.searchParams.set('registro_aviso',ticket);
- const target=destination.pathname+destination.search,windows=await clients.matchAll({type:'window',includeUncontrolled:true}),windowClient=windows.find(c=>new URL(c.url).origin===self.location.origin&&new URL(c.url).pathname.startsWith(BASE));
+ const target=destination.pathname+destination.search,windows=await clients.matchAll({type:'window',includeUncontrolled:true}),windowClient=windows.find(ownWindow);
  const message={type:destination.searchParams.has('registro')?'OPEN_CHECKIN':destination.searchParams.has('pras')?'OPEN_PRAS':destination.searchParams.size===0?'OPEN_HOME':'OPEN_NOTICES',period:destination.searchParams.get('period'),seder:destination.searchParams.get('seder')||'',askLateReason:destination.searchParams.has('demora'),...(ticket?{ticket}:{})};
  if(windowClient){await windowClient.focus();windowClient.postMessage(message)}else{const opened=await clients.openWindow(target);if(opened&&ticket)opened.postMessage(message)}
 }
@@ -30,7 +33,7 @@ self.addEventListener('message',event=>{
 const notificationIcon=BASE+'icon-192.png?v=logo2';
 self.addEventListener('push',event=>{event.waitUntil((async()=>{
  let n={};try{n=event.data.json()||{}}catch{}
- if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Tu institución: este teléfono recibió la prueba.',icon:notificationIcon,tag:BASE+'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.filter(c=>new URL(c.url).pathname.startsWith(BASE)).forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
+ if(n.test===true){await self.registration.showNotification('Prueba de notificaciones',{body:'Tu institución: este teléfono recibió la prueba.',icon:notificationIcon,tag:BASE+'push-test',data:{url:'/'}});const windows=await clients.matchAll({type:'window',includeUncontrolled:true});windows.filter(ownWindow).forEach(client=>client.postMessage({type:'PUSH_TEST_RECEIVED',id:n.id}));return}
  const me=await currentAccount(),matching=me?.user?.id===n.user,url=['reminders','deadline'].includes(n.category)?'/?registro=1':n.category==='pras'?prasDestination(n.period):n.category==='custom'&&n.inbox===false?'/':'/?avisos=1';
  const actions=matching&&!n.seder&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrarme'}]:[];
  await self.registration.showNotification(matching?(me.institutionName?me.institutionName+' · ':'')+n.title:'Tu institución',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:BASE+'notice-'+n.id,actions,data:{url,seder:n.seder,id:n.id,user:n.user,day:n.day,period:n.period,inbox:n.inbox,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
