@@ -73,6 +73,10 @@ async function current(e,r){
  if(now-a.last_seen>60000)await run(e,'UPDATE sessions SET last_seen=? WHERE id=?',now,id);
  return a
 }
+// Only keyed fingerprints are stored, and each recovery code works once.
+const recoveryPrint=(e,code)=>hmac(e.CODE_SECRET,'recovery-code:'+String(code||'').toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,20));
+async function recoveryCodeIndex(e,code){const saved=JSON.parse(await setting(e,'recovery-codes')||'[]'),print=await recoveryPrint(e,code);return saved.some(x=>equal(x,print))}
+async function useRecoveryCode(e,code){const before=await setting(e,'recovery-codes'),print=await recoveryPrint(e,code),saved=JSON.parse(before||'[]');if(!saved.some(x=>equal(x,print)))return false;return !!await one(e,"UPDATE settings SET value=? WHERE key='recovery-codes' AND value=? RETURNING key",JSON.stringify(saved.filter(x=>x!==print)),before)}
 async function verifyAdminCode(e,input){
  if(!decode32(e.ADMIN_TOTP_SECRET))return false;
  if(typeof input!=='string'||!/^\d{6}$/.test(input))return false;
@@ -268,16 +272,27 @@ async function api(r,e,ctx){
    return createSession(e,user);
   }
  }
+ if(p==='/api/recover-authenticator'&&m==='POST'){
+  // Lost code app: the password plus one recovery code show the same key again, to add it to a new phone.
+  if(!await throttle(e,'recover:'+await hmac(e.CODE_SECRET,'recover-ip:'+visitor(r)),5,300)||!await throttle(e,'recover-all',30,3600))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  const admin=await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1");
+  if(!admin||typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,admin.password)||!await useRecoveryCode(e,b.recovery))return fail('La contraseña o el código de recuperación no son correctos.',403,'recovery');
+  await audit(e,admin.id,'Recuperación de acceso',admin.id,'Clave de la app de códigos mostrada con contraseña y código de recuperación');
+  return json({key:e.ADMIN_TOTP_SECRET,account:(await branding(e)).name+':admin'});
+ }
  if(p==='/api/recover-admin'&&m==='POST'){
   const ipKey=await hmac(e.CODE_SECRET,'recover-ip:'+visitor(r));
   if(!await throttle(e,'recover:'+ipKey,5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
-  if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('La frase privada de activación no es correcta.',403,'secret');
+  if(!await throttle(e,'recover-all',30,3600))return fail('Demasiados intentos. Intenta más tarde.',429);
+  const byCode=b.secret===undefined;
+  if(byCode?!await recoveryCodeIndex(e,b.recovery):!activationMatches(b.secret,e.SETUP_SECRET))return byCode?fail('El código de recuperación no es correcto o ya se usó.',403,'recovery'):fail('La frase privada de activación no es correcta.',403,'secret');
   if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Escribe una contraseña de 8 a 128 caracteres.',400,'password');
   const admin=await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1");
   if(!admin)return fail('No hay un administrador activo que recuperar.',409);
   if(!await verifyAdminCode(e,b.code))return fail('Código del autenticador incorrecto, vencido o ya usado. Espera el siguiente código.',403,'code');
+  if(byCode&&!await useRecoveryCode(e,b.recovery))return fail('El código de recuperación no es correcto o ya se usó.',403,'recovery');
   const hash=await password(e,b.password),accountKey='login-account:'+await hmac(e.CODE_SECRET,'rate-user:admin|'+visitor(r)),loginIpKey='login-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r));await ensureNotifications(e);
-  await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',admin.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=?',admin.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con frase privada y autenticador')]);
+  await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',admin.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=?',admin.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con '+(byCode?'código de recuperación':'frase privada')+' y autenticador')]);
   return createSession(e,{...admin,password:hash});
  }
  if(p==='/api/login'&&m==='POST'){
@@ -340,6 +355,14 @@ async function api(r,e,ctx){
    if(typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,a.password))return fail('Contraseña incorrecta',401);
    await e.DB.batch([q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,"DELETE FROM passkey_challenges WHERE user_id=?",a.id),q(e,'DELETE FROM sessions WHERE user_id=? AND id<>?',a.id,sid)]);await audit(e,a.id,'Revocar llaves de acceso',a.id,'');return json({ok:true});
   }
+ }
+ if(p==='/api/recovery-codes'&&m==='POST'){
+  if(a.role!=='admin')return fail('Sin permiso',403);
+  if(!await throttle(e,'change:'+a.id,5,300))return fail('Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',429);
+  if(typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,a.password))return fail('La contraseña no es correcta.',400,'password');
+  const letters='ABCDEFGHJKMNPQRSTUVWXYZ23456789',codes=Array.from({length:8},()=>{let text='';while(text.length<10)for(const n of crypto.getRandomValues(new Uint8Array(16)))if(n<248&&text.length<10)text+=letters[n%31];return text.slice(0,5)+'-'+text.slice(5)});
+  await run(e,"INSERT INTO settings VALUES('recovery-codes',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(await Promise.all(codes.map(x=>recoveryPrint(e,x)))));await audit(e,a.id,'Códigos de recuperación',a.id,'Nuevos códigos creados; los anteriores ya no sirven');
+  return json({codes});
  }
  if(p==='/api/password'&&m==='POST'){
   if(typeof b.next!=='string'||b.next.length<8||b.next.length>128)return fail('La nueva contraseña debe tener entre 8 y 128 caracteres.',400,'next');
@@ -427,7 +450,7 @@ async function api(r,e,ctx){
   const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
   const awardPolicy=a.role==='employee'?sederPras(await sederDirectory(e),a.id,await prasPolicy(e,p.id),p.start):await prasPolicy(e,p.id);
   const myPras=a.role==='employee'&&!frozen&&currentInstitution().modules.pras?(await sikumRows(e,p.id,a.id))[0]:null;
-  return json({accountId:account.id,sedarim:a.role==='employee'?await availableSeders(e,account,now.day):[],institutionName:(await branding(e)).name,pendingUnverified:a.role==='employee'?await unjustifiedDay(e,a,now.day,policies):null,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  return json({accountId:account.id,...(a.role==='admin'?{recoveryCodes:JSON.parse(await setting(e,'recovery-codes')||'[]').length}:{}),sedarim:a.role==='employee'?await availableSeders(e,account,now.day):[],institutionName:(await branding(e)).name,pendingUnverified:a.role==='employee'?await unjustifiedDay(e,a,now.day,policies):null,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);

@@ -98,4 +98,12 @@ for(const total of [15,45]){ // Todos reciben: avisos generales, inicio de horar
  await t.call('notifications',{title:'Dos',body:'x',targets:[one,two]},a);assert.deepEqual(got('Dos'),[one,two].sort());await t.call('notifications',{title:'Todos',body:'x'},a);assert.equal(got('Todos').length,3);
  await t.call('notifications',{title:'Mal',body:'x',targets:['no-existe']},a,400);await t.call('notifications',{title:'Mal',body:'x',targets:[]},a,400);
 }
+{ // Códigos de recuperación: una vez cada uno, con segundo dato obligatorio y sin quedar guardados a la vista.
+ at('2026-12-28T09:20:00-06:00');const t=institution(),a=await t.admin(),pass='Clave de prueba';assert.equal((await t.call('me',undefined,a)).recoveryCodes,0);
+ const emp=await t.add(a,'rec1',{});await t.call('recovery-codes',{password:'mala'},a,400);const {codes}=await t.call('recovery-codes',{password:pass},a);assert.equal(new Set(codes).size,8);assert.ok(!t.db.prepare("SELECT value FROM settings WHERE key='recovery-codes'").get().value.includes(codes[0]));
+ const clear=()=>t.db.exec("DELETE FROM attempts;DELETE FROM settings WHERE key LIKE 'mfa-last%'"),now=()=>totp(t.env.ADMIN_TOTP_SECRET,Math.floor(Date.now()/30000)),next='nuevaClave123';clear();
+ await t.call('recover-admin',{recovery:'AAAAA-AAAAA',code:await now(),password:next},'',403);await t.call('recover-admin',{recovery:codes[0],code:'000000',password:next},'',403);await t.call('recover-authenticator',{recovery:codes[0],password:'mala'},'',403);clear();
+ await t.call('recover-admin',{recovery:codes[0].toLowerCase(),code:await now(),password:next},'');clear();await t.call('recover-admin',{recovery:codes[0],code:await now(),password:next},'',403);
+ assert.equal((await t.call('recover-authenticator',{recovery:codes[1],password:next},'')).key,t.env.ADMIN_TOTP_SECRET);await t.call('recover-authenticator',{recovery:codes[1],password:next},'',403);clear();for(let i=0;i<5;i++)await t.call('recover-authenticator',{recovery:'x',password:'x'},'',403);await t.call('recover-authenticator',{recovery:codes[2],password:next},'',429);
+}
 console.log('Arreglos: bajas proporcionales, monto olvidado, IPv6, regla y decisión de días sin verificar, avisos para todos, Sedarim editables, llaves separadas, espacio y PDF hebreo comprobados.');
