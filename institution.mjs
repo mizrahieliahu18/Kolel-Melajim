@@ -4,7 +4,7 @@ const context=new AsyncLocalStorage();
 export const institutionDefaults={timezone:'America/Mexico_City',calendar:'hebrew',currency:'MXN',locale:'es-MX',theme:'forest',primary:'#12634f',secondary:'#85642b',modules:{payments:true,pras:true,biometrics:true},divisor:30,payDay:1,workdays:'0,1,2,3,4,5',holidays:'chol_purim',lateReason:true,attendanceMode:'either'};
 export const themePresets={forest:{primary:'#12634f',secondary:'#85642b'},navy:{primary:'#174b85',secondary:'#956713'},plum:{primary:'#713b76',secondary:'#845f18'},slate:{primary:'#354c60',secondary:'#806021'}};
 export const currentInstitution=()=>context.getStore()?.config||institutionDefaults;
-export async function institution(e){const row=await e.DB.prepare('SELECT value FROM settings WHERE key=?').bind('institution').first();const saved=row?JSON.parse(row.value):{};return {...institutionDefaults,...saved,modules:{...institutionDefaults.modules,...saved.modules}}}
+export async function institution(e){const {results}=await e.DB.prepare("SELECT key,value FROM settings WHERE key IN ('institution','unverified-rule')").all(),read=key=>{const row=results.find(x=>x.key===key);return row?JSON.parse(row.value):null},saved=read('institution')||{};return {...institutionDefaults,...saved,modules:{...institutionDefaults.modules,...saved.modules},unverified:read('unverified-rule')||[]}}
 export async function withInstitution(e,callback){return context.run({config:await institution(e),queries:0,providers:0},()=>callback(trackedEnv(e)))}
 export function validateInstitution(input){
  if(!input||typeof input!=='object')throw Error('Configuración inválida.');
@@ -31,6 +31,7 @@ function mix(a,b,n){return '#'+a.slice(1).match(/../g).map((v,i)=>Math.round(par
 export function themeCSS(config){const p=config.primary,s=config.secondary;return ':root{--primary:'+p+';--accent:'+p+';--primary-hover:'+mix(p,'#000000',.22)+';--ink:'+mix(p,'#071119',.55)+';--soft:'+mix(p,'#ffffff',.93)+';--canvas:'+mix(p,'#ffffff',.975)+';--line:'+mix(p,'#ffffff',.82)+';--muted:'+mix(p,'#35423e',.6)+';--gold:'+s+';--brand-deep:'+mix(p,'#071119',.5)+';--brand-light:'+mix(p,'#ffffff',.9)+';} .auth-intro,.hero{background:var(--brand-deep)}.sikum-metrics>div,.pras-rules-note,.sikum-payment-form{background:var(--soft)}.admin-subnav,.employee-section-nav,.account-tabs,.nav{background:var(--soft)}.simple-nav button.active,.employee-section-nav [aria-pressed=true]{background:var(--brand-light);color:var(--ink)}.eyebrow{color:var(--gold)}';}
 
 const trackedDatabases=new WeakMap();
-export function remainingBudget(){const store=context.getStore();return store?Math.max(0,45-store.queries-store.providers):1000}
+// Workers Free counts database queries and outside requests separately, 50 each per run.
+export function remainingBudget(){const store=context.getStore();return store?Math.max(0,45-Math.max(store.queries,store.providers)):1000}
 export function providerCall(){const store=context.getStore();if(store)store.providers++}
 function trackedEnv(e){let db=trackedDatabases.get(e.DB);if(!db){const source=e.DB;db=new Proxy(source,{get(target,key){if(key==='prepare')return sql=>{const store=context.getStore();if(store)store.queries++;return source.prepare(sql)};const value=Reflect.get(target,key);return typeof value==='function'?value.bind(source):value}});trackedDatabases.set(source,db)}const value=Object.create(e);Object.defineProperty(value,'DB',{value:db});return value}

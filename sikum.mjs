@@ -1,4 +1,4 @@
-import {sederDirectory,sederPras,sederGroup} from './seders.mjs';
+import {sederDirectory,sederPras,sederGroup,prasFor} from './seders.mjs';
 import {anyPeriod,currentInstitution} from './institution.mjs';
 import {prasPolicy,prasQualification} from './pras-policy.mjs';
 // Private monthly submissions. Files are bounded, chunked and served only after authentication.
@@ -10,6 +10,9 @@ const q=(e,s,...a)=>e.DB.prepare(s).bind(...a);
 const one=(e,s,...a)=>q(e,s,...a).first();
 const rows=async(e,s,...a)=>(await q(e,s,...a).all()).results;
 export const MAX_SIKUM_FILE=4*1024*1024;
+// Files stop well before the 500 MB free database fills up, so arrivals can always be saved.
+export const MAX_SIKUM_STORAGE=240*1024*1024;
+const stored=async(e,period)=>(await one(e,"SELECT COALESCE(SUM(size),0) n FROM sikum_submissions WHERE kind='file'"+(period?' AND period=?':''),...(period?[period]:[]))).n;
 export async function ensurePras(e){
  if(!ready.has(e.DB)){const promise=e.DB.batch([
   e.DB.prepare("CREATE TABLE IF NOT EXISTS sikum_submissions(user_id TEXT NOT NULL REFERENCES staff(id),period TEXT NOT NULL,version INTEGER NOT NULL,mutation TEXT NOT NULL,kind TEXT,filename TEXT NOT NULL DEFAULT '',size INTEGER NOT NULL DEFAULT 0,note TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'Sin entregar',bonus_cents INTEGER NOT NULL DEFAULT 0,submitted_at TEXT,review_at TEXT,review_note TEXT NOT NULL DEFAULT '',PRIMARY KEY(user_id,period))"),
@@ -46,13 +49,17 @@ export async function handlePras(r,e,a,b,{day,json,fail,security,throttle,ctx,ge
  const closed=!!await one(e,'SELECT 1 FROM period_closures WHERE period=?',period.id);
  if(r.method==='GET'&&action===''){
   let staff=a.role==='admin'?await rows(e,"SELECT id,name,active,start_day FROM staff WHERE role='employee' AND start_day<=? AND (active=1 OR EXISTS(SELECT 1 FROM sikum_submissions s WHERE s.user_id=staff.id AND s.period=?)) ORDER BY name",period.end,period.id):[{id:a.id,name:a.name}];
-  if(a.role==='admin'&&directory.groups.length){const group=u.searchParams.get('group')||'principal';staff=staff.filter(x=>(sederGroup(directory,x.id,period.start)||'principal')===group);const sample=staff[0];policy=sample?sederPras(directory,sample.id,basePolicy,period.start):directory.groups.find(g=>g.id===group)?.pras||basePolicy;}
+  if(a.role==='admin'&&directory.groups.length){const group=u.searchParams.get('group')||'principal';staff=staff.filter(x=>(sederGroup(directory,x.id,period.start)||'principal')===group);const sample=staff[0];policy=sample?sederPras(directory,sample.id,basePolicy,period.start):(g=>g?prasFor(g,period.start):basePolicy)(directory.groups.find(g=>g.id===group));}
   const submissions=await sikumRows(e,period.id,a.role==='admin'?null:a.id);
   const awardData=policy.mode==='punctuality'?await getAwardData(e,period,a.role==='admin'?null:a.id):new Map();
-  return json({groups:a.role==='admin'?directory.groups:[],policy,period:{id:period.id,label:period.label},closed,items:staff.map(user=>({user,submission:submissions.find(x=>x.user_id===user.id)||null,award:policy.mode==='punctuality'?prasQualification(policy,awardData.get(user.id)||[],period,day):null})),maxBytes:MAX_SIKUM_FILE});
+  return json({groups:a.role==='admin'?directory.groups:[],policy,period:{id:period.id,label:period.label},closed,items:staff.map(user=>({user,submission:submissions.find(x=>x.user_id===user.id)||null,award:policy.mode==='punctuality'?prasQualification(policy,awardData.get(user.id)||[],period,day):null})),maxBytes:MAX_SIKUM_FILE,...(a.role==='admin'?{storage:{used:await stored(e),limit:MAX_SIKUM_STORAGE,period:await stored(e,period.id)}}:{})});
  }
  if(r.method==='POST'&&['/review','/amount'].includes(action)&&a.role!=='admin')return fail('Solo el jefe puede aprobar o ajustar el adicional.',403);
  if(r.method==='POST'&&action==='/submit'&&a.role!=='employee')return fail('Solo el empleado puede entregar su Pras.',403);
+ if(r.method==='POST'&&action==='/free'){
+  if(a.role!=='admin')return fail('Solo el jefe puede eliminar archivos.',403);if(!closed)return fail('Solo se eliminan archivos de meses cerrados.',409);
+  const freed=await stored(e,period.id);await e.DB.batch([q(e,'DELETE FROM sikum_parts WHERE period=?',period.id),q(e,"UPDATE sikum_submissions SET size=0 WHERE period=? AND kind='file'",period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',crypto.randomUUID(),a.id,new Date().toISOString(),'Eliminar archivos de Pras',period.id,String(freed))]);return json({ok:true,freed});
+ }
  const uid=a.role==='admin'?String(b?.id||u.searchParams.get('id')||''):a.id;
  if(!uid||!await one(e,"SELECT 1 FROM staff WHERE id=? AND role='employee' AND start_day<=?",uid,period.end))return fail('Empleado no disponible.',404);
  policy=sederPras(directory,uid,basePolicy,period.start);
@@ -60,6 +67,7 @@ export async function handlePras(r,e,a,b,{day,json,fail,security,throttle,ctx,ge
  if(r.method==='GET'&&action==='/content'){
   if(!previous?.kind||previous.kind==='award')return fail('Todavía no se ha entregado el Pras.',404);
   if(previous.kind==='note')return json({note:previous.note});
+  if(!previous.size)return fail('El archivo se eliminó para liberar espacio. La entrega y su aprobación se conservan.',410);
   const parts=await rows(e,'SELECT data FROM sikum_parts WHERE user_id=? AND period=? AND EXISTS(SELECT 1 FROM sikum_submissions WHERE user_id=? AND period=? AND version=?) ORDER BY part',uid,period.id,uid,period.id,previous.version),data=Buffer.from(parts.map(x=>x.data).join(''),'base64');
   if(data.length!==previous.size)return fail('No se pudo recuperar el archivo completo.',409);
   const name=previous.filename.replace(/[^A-Za-z0-9._ -]/g,'_');
@@ -78,6 +86,7 @@ export async function handlePras(r,e,a,b,{day,json,fail,security,throttle,ctx,ge
   if(b.file&&note)return fail('Elige un archivo o una nota, no ambos.',400);
   if(b.file){try{file=validateFile(b.file)}catch(error){return fail(error.message,400,'file')}}
   else if(!note||note.length>20000)return fail('Escribe una nota de hasta 20,000 caracteres.',400,'note');
+  if(file&&await stored(e)-(previous?.size||0)+file.data.length>MAX_SIKUM_STORAGE)return fail('No queda espacio para archivos. Escribe tu Pras como nota o pide al jefe que libere espacio de meses cerrados.',507,'file');
   if(previous?.status==='Aprobado')return fail('La entrega ya fue aprobada. Pide al jefe que solicite una corrección antes de reemplazarla.',409);
   statements.push(q(e,"INSERT INTO sikum_submissions(user_id,period,version,mutation,kind,filename,size,note,status,submitted_at) SELECT ?,?,1,?,?,?,?,?,'Pendiente de revisión',? WHERE NOT EXISTS(SELECT 1 FROM period_closures WHERE period=?) ON CONFLICT(user_id,period) DO UPDATE SET version=sikum_submissions.version+1,mutation=excluded.mutation,kind=excluded.kind,filename=excluded.filename,size=excluded.size,note=excluded.note,status=excluded.status,submitted_at=excluded.submitted_at,review_at=NULL,review_note='' WHERE sikum_submissions.version=? AND sikum_submissions.status<>'Aprobado'"+guard,uid,period.id,mutation,file?'file':'note',file?b.file.name:'',file?.data.length||0,note,at,period.id,b.version,period.id));
   statements.push(q(e,'DELETE FROM sikum_parts WHERE user_id=? AND period=? AND EXISTS(SELECT 1 FROM sikum_submissions WHERE user_id=? AND period=? AND mutation=?)',uid,period.id,uid,period.id,mutation));

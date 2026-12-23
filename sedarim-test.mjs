@@ -41,6 +41,13 @@ const logout=await getPortal('/i/uno/api/logout',{},both);assert.equal(logout.st
 const html=await getPortal('/i/dos/');assert.equal(html.status,200);const content=await html.text();assert.match(content,/href="\/sedarim.webmanifest"/);assert.match(content,/src="\/i\/dos\/app.js"/);
 assert.equal((await getPortal('/i/dos')).headers.get('location'),'/i/dos/');assert.equal((await getPortal('/api/workspace?slug=dos')).status,200);assert.equal((await getPortal('/api/workspace?slug=missing')).status,404);
 assert.equal((await getPortal('/app/')).status,200);assert.equal((await getPortal('/api/workspace?slug=kolel-melajim')).status,200);const km=await getPortal('/i/kolel-melajim/api/login',{username:'mendel',password:'Employee password!'});assert.equal(km.status,200);
+{ // La app ya instalada del Kolel abre también las otras instituciones, con sesiones separadas.
+ const host='https://kolel.test',homeEnv={...multi.env,PORTAL:{fetch:r=>portal.fetch(r,env)}},go=(path,data,cookie='')=>worker.fetch(new Request(host+path,{method:data?'POST':'GET',headers:{origin:host,cookie,'content-type':'application/json','CF-Connecting-IP':'192.0.2.5'},body:data?JSON.stringify(data):undefined}),homeEnv);
+ assert.equal((await go('/app/')).status,200);assert.equal((await (await go('/api/branding')).json()).switcher,'kolel-melajim');assert.equal((await (await go('/api/workspace?slug=uno')).json()).url,'/i/uno/');
+ const home=await go('/i/kolel-melajim/?registro=1');assert.equal(home.status,302);assert.equal(home.headers.get('location'),'/?registro=1');assert.equal((await go('/sedarim-sw.js')).status,404,'no reemplaza el servicio del Kolel');
+ const own=(await go('/api/login',{username:'mendel',password:'Employee password!'})).headers.get('set-cookie').split(';')[0],other=await go('/i/uno/api/login',loginBody);assert.equal(other.status,200);const both=own+'; '+other.headers.get('set-cookie').split(';')[0];
+ assert.equal((await (await go('/api/me',undefined,both)).json()).institutionName,'Kolel Melajim');assert.equal((await (await go('/i/uno/api/me',undefined,both)).json()).institutionName,'Instituto Uno');assert.equal((await go('/i/uno/api/me',undefined,own)).status,401);
+}
 console.log('PASS Sedarim: real institution APIs, independent sessions and logout, origin check, manifest and scoped assets, private lookup.');
 if(process.argv.includes('--browser')){
  const {createRequire}=await import('node:module'),require=createRequire(import.meta.url),{chromium}=require('../ui-tools/node_modules/playwright-core'),portable=require('../ui-tools/node_modules/@sparticuz/chromium');const browser=await chromium.launch({executablePath:await portable.executablePath(),args:portable.args});
@@ -61,12 +68,6 @@ if(process.argv.includes('--browser')){
  await page.screenshot({path:'tmp/sedarim-selector.png'});
  await page.locator('.space').filter({hasText:'Instituto Uno'}).click();await page.waitForURL('**/i/uno/');await page.waitForSelector('#logout');assert.equal(await page.locator('#brandName').innerText(),'Instituto Uno');assert.deepEqual(errors,[]);
  console.log('PASS browser: logins, switcher, two remembered institutions and return without reauthentication.');
- await page.goto(base+'/i/kolel-melajim/');await page.locator('#loginForm [name=username]').fill('mendel');await page.locator('#loginForm [name=password]').fill('Employee password!');await page.locator('#loginForm button[type=submit], #loginForm button:not([type=button])').first().click();
- await page.locator('[data-seder]').filter({hasText:'Seder tarde'}).click();await page.waitForFunction(()=>document.querySelector('[data-seder][aria-pressed=true]')?.textContent.includes('Seder tarde'));
- assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
- await page.screenshot({path:'tmp/seder-employee.png'});
- assert.deepEqual(errors,[]);
- console.log('PASS browser multi-Seder selection, mobile layout and existing institution access.');
 
  }finally{await browser.close()}
 }

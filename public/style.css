@@ -190,3 +190,62 @@ html:has(body[data-login-screen]){scroll-padding-top:16px}
 .seder-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0;border-bottom:1px solid var(--line,#e0e9e4)}
 .seder-row:last-child{border-bottom:0}.seder-row>div{min-width:0;overflow-wrap:anywhere}.seder-row>div:last-child{text-align:right}
 .seder-filter label{margin:0}
+
+/* Today at a glance, compact payments and editable Sedarim. */
+.time-label{margin:0}.report-toolbar{margin-bottom:24px}.report-actions select{padding-left:12px;padding-right:36px;background-position:right 10px center;text-overflow:ellipsis}
+.today-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:24px}.today-group h3{display:flex;align-items:center;gap:8px;font-size:.875rem;letter-spacing:0;margin:0 0 8px}.today-group h3 b{margin-left:auto;font-variant-numeric:tabular-nums}
+.today-group ul,.seder-members{list-style:none;margin:0;padding:0}.today-group li{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:.9375rem;overflow-wrap:anywhere}.today-group small{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}.today-group small.is-late{color:#855c16;font-weight:650}
+.payment-people{gap:12px;align-items:start}details.payment-person{padding:4px 20px}details.payment-person>summary{min-height:64px;gap:12px}details.payment-person[open]{padding-bottom:20px}.payment-who{display:grid;gap:2px;min-width:0;flex:1;overflow-wrap:anywhere}.payment-who strong{font-size:1rem;letter-spacing:-.02em}.payment-who small{font-weight:450;color:var(--muted)}.payment-net{font-size:1rem;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}.payment-person.is-missing{border-color:#d9b566}.payment-person.is-missing .payment-who small{color:#7d5b20}
+.seder-card{border:1px solid var(--line);border-radius:18px;padding:20px;margin-top:16px}.seder-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}.seder-card-head small,.seder-members small{display:block;color:var(--muted);margin-top:4px}.seder-members{margin-top:16px}.seder-members li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:56px;padding:8px 0;border-top:1px solid var(--line);font-size:.9375rem;overflow-wrap:anywhere}
+.staff-search{margin:0 0 20px}.storage-note{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;border-radius:14px;background:var(--soft);font-size:.875rem;margin-bottom:20px}#acceptAll{margin-bottom:16px}
+
+/* Day browser and pending decisions. */
+.day-nav{display:grid;grid-template-columns:48px minmax(0,1fr) 48px;align-items:center;gap:12px}.day-nav>button{padding:0;width:48px;min-width:48px;height:48px}.day-pick{position:relative;display:grid;gap:2px;justify-items:center;text-align:center;margin:0;min-height:48px;align-content:center;cursor:pointer;border-radius:12px}.day-pick strong{font-size:1.25rem;letter-spacing:-.03em;line-height:1.25}.day-pick strong::first-letter{text-transform:uppercase}.day-pick small{font-weight:450;color:var(--muted)}.day-pick input{position:absolute;inset:0;width:100%;height:100%;min-height:0;opacity:0;cursor:pointer}.day-pick:focus-within{outline:2px solid var(--accent);outline-offset:2px}.day-total{text-align:center;color:var(--muted);font-size:.875rem;margin:12px 0 20px}.today-panel>button{margin-top:16px}
+.today-group li em,.pending-copy q{display:block;font-style:normal;font-size:.8125rem;color:var(--muted);quotes:none;margin-top:2px;overflow-wrap:anywhere}
+.pending-count{display:grid;place-items:center;min-width:32px;height:32px;padding:0 10px;border-radius:16px;background:#faf0dc;color:#7a5413;font-weight:700;font-variant-numeric:tabular-nums}
+.rule-question{padding:16px;border-radius:16px;background:var(--soft);margin-bottom:16px}.rule-question p{margin:6px 0 12px;font-size:.8125rem;color:var(--muted)}.rule-line{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:.875rem;padding:4px 16px;border-radius:14px;background:var(--soft);margin-bottom:12px}.rule-line .recovery-link,.pending-done .recovery-link{margin:0;min-height:44px;flex:none;color:var(--accent);font-weight:650}
+.pending-person,.pending-done{border-top:1px solid var(--line)}.pending-person>summary,.pending-done>summary{min-height:60px}.pending-person>summary strong{font-size:1rem;overflow-wrap:anywhere;min-width:0}.pending-person>summary small,.pending-done>summary small{margin-left:auto;font-weight:450;color:var(--muted);white-space:nowrap}.pending-panel ul{list-style:none;margin:0;padding:0}
+.pending-day{display:grid;gap:12px;padding:16px 0;border-top:1px solid var(--line)}.pending-copy{min-width:0;font-size:.875rem}.pending-copy strong{display:block;font-size:.9375rem}.pending-copy strong span{font-weight:450;color:var(--muted);margin-left:4px}.pending-kind{display:block;font-size:.8125rem;color:var(--muted);margin:2px 0}.pending-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}.pending-actions button{min-height:48px;padding:10px}.pending-all{padding-bottom:16px}
+.danger-soft{background:#fae8e5;color:var(--danger);border-color:#eccfca}.danger-soft:active{background:#f3d5d0;color:var(--danger)}button.danger-soft[aria-busy=true]:after{border-color:var(--danger);border-right-color:transparent}
+.pending-done li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:.875rem}.pending-done li small{display:block;color:var(--muted)}
+.previous-open{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:16px;background:#faf0dc;color:#6d4b12;margin-bottom:20px;font-size:.9375rem}.previous-open button{flex:none}
+@media(min-width:900px){.pending-day{grid-template-columns:minmax(0,1fr) 300px;align-items:center}}
+@media(hover:hover) and (pointer:fine){.danger-soft:hover{background:#f6dcd8;color:var(--danger)}}
+.today-more{border-top:1px solid var(--line)}.today-more>summary{color:var(--accent);min-height:48px}
+
+.report-toolbar.is-compact{padding:12px 14px 12px 18px;gap:10px;margin-bottom:12px}.is-compact.is-current>div:first-child{display:none}.is-compact .report-actions>label{font-size:0;gap:0}.seder-filter.is-compact{padding:8px 8px 8px 16px;margin-bottom:12px}.seder-filter.is-compact label{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:16px;margin:0}.seder-filter.is-compact select{border-color:transparent}.is-compact h2,.is-compact .period-explain{display:none}
+.report-tabs{margin:0 0 16px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}.tab-count{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:#faf0dc;color:#7a5413;font-size:.75rem;font-variant-numeric:tabular-nums}
+@media(max-width:720px){.report-tabs{grid-template-columns:repeat(6,minmax(0,1fr))}.report-tabs button{grid-column:span 2;padding:10px 4px;gap:6px}.report-tabs button:nth-child(n+4){grid-column:span 3}}
+.onasim-list{list-style:none;margin:0;padding:0}.onasim-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 0;border-top:1px solid var(--line)}.onasim-list div{min-width:0;overflow-wrap:anywhere}.onasim-list small{display:block;color:var(--muted);margin:2px 0 6px}.onasim-list q{quotes:none;font-size:.9375rem}.onasim-list .tag{flex:none}
+
+/* Masked text for secrets outside the sign-in form. */
+.secret-input{-webkit-text-security:disc}.secret-input.is-shown,.secret-input:placeholder-shown{-webkit-text-security:none}
+.pending-limit{margin:-8px 0 16px;font-size:.875rem;color:var(--muted)}
+@media(max-width:720px){.report-actions>label{flex:1 1 156px}.report-actions>.btn{flex:0 1 auto;padding:12px;gap:6px;font-size:.8125rem}.report-actions select{padding-left:10px;padding-right:28px;background-position:right 6px center}}
+@media(max-width:720px){.report-actions{flex-wrap:nowrap;gap:8px}.report-actions>label{flex:1 1 0;min-width:0}.report-actions>.btn{flex:none;padding:12px 10px;font-size:.75rem}}
+.other-institution{width:100%;margin-top:16px}
+
+/* Revisión de diseño: una sola caja de controles, un solo verde, sin adornos y nada menor a 12 px. */
+.eyebrow,.config-menu-heading .eyebrow{font-size:.8125rem;letter-spacing:0;text-transform:none;font-weight:650}
+.view-intro:empty{display:none}
+.report-toolbar:before{display:none}
+.report-actions .btn{background:var(--primary)}
+.report-actions .btn:active{background:var(--primary-hover)}
+.report-head{border:1px solid var(--line);border-radius:20px;background:#fff;margin-bottom:12px}
+.report-head .report-toolbar.is-compact,.report-head .seder-filter.is-compact{border:0;border-radius:0;background:none;margin:0}
+.report-head .report-toolbar.is-compact{padding:12px}
+.report-head .seder-filter.is-compact{border-top:1px solid var(--line);padding:4px 12px 4px 22px}
+.brand{min-height:44px}
+.tag{font-size:.75rem}
+@media(max-width:720px){
+.brand-text small{font-size:.75rem;max-width:none;white-space:nowrap}
+.simple-nav .bottom-label{font-size:.75rem}
+.simple-nav button.active .bottom-icon{background:transparent}
+.report-tabs button:nth-child(-n+2){grid-column:span 3}
+.report-tabs button:nth-child(n+3){grid-column:span 2}
+}
+@media(max-width:350px){.simple-nav .bottom-label{font-size:.6875rem}}
+.staff-card .tag,.tag.tag{font-size:.75rem}
+.brand-text{min-width:0}.brand-text small{overflow:hidden;text-overflow:ellipsis}
+@media(min-width:351px) and (max-width:720px){.report-tabs button{white-space:nowrap;font-size:.75rem;padding-inline:2px}}
+@media(max-width:380px){.report-actions{flex-wrap:wrap}.report-actions>label{flex:1 0 100%}.report-actions>.btn{flex:1 0 100%;font-size:.875rem}.brand-text small{font-size:.6875rem;letter-spacing:-.01em}.seder-filter.is-compact label{gap:8px}}

@@ -4,6 +4,7 @@ import {recovery,guardWorker} from './recovery.mjs';
 const account=process.env.CLOUDFLARE_ACCOUNT_ID,contact=process.env.PORTAL_CONTACT,portal='portal-instituciones';
 if(!/^[a-f0-9]{32}$/i.test(account||'')||!process.env.CLOUDFLARE_API_TOKEN||!process.env.PORTAL_MASTER_KEY||!contact)throw Error('Falta autorización o configuración del operador.');
 const root=recovery(account,portal),dbName=portal+'-'+root.dbSuffix,run=args=>execFileSync('node_modules/.bin/wrangler',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,WRANGLER_SEND_METRICS:'false',WRANGLER_HIDE_BANNER:'true'},maxBuffer:16*1024*1024});
+const version=process.env.GITHUB_SHA||'';if(!/^[a-f0-9]{40}$/.test(version))throw Error('Falta la versión que se va a publicar.');
 let stage="inventario D1";
 try{
  const output=run(['d1','list','--json']),list=JSON.parse(output.slice(output.indexOf('['))),db=list.find(x=>x.name===dbName);
@@ -27,10 +28,11 @@ try{
  updates.push({id:'kolel-melajim',name:legacyName,database_name:'puntual',database_id:legacyDB,legacy:true});
  mkdirSync('instalaciones/actualizacion',{recursive:true,mode:0o700});
  for(const {name,database_name,database_id,legacy} of updates){
-  const config={name,account_id:account,main:'../../worker.mjs',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],workers_dev:true,preview_urls:false,assets:{directory:'../../public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name,database_id}],triggers:{crons:['* * * * *']},...(legacy?{}:{vars:{PUSH_CONTACT:contact}})};
+  const config={name,account_id:account,main:'../../worker.mjs',compatibility_date:'2026-12-01',compatibility_flags:['nodejs_compat'],workers_dev:true,preview_urls:false,assets:{directory:'../../public',binding:'ASSETS',run_worker_first:true},d1_databases:[{binding:'DB',database_name,database_id}],...(legacy?{services:[{binding:'PORTAL',service:portal}]}:{}),triggers:{crons:['* * * * *']},vars:{APP_VERSION:version,...(legacy?{}:{PUSH_CONTACT:contact})}};
   const file='instalaciones/actualizacion/'+name+'.json';writeFileSync(file,JSON.stringify(config),{mode:0o600});
   stage='despliegue de instalación';
-  const check=async()=>{try{const r=await fetch('https://'+name+'.kolelmelajim.workers.dev/app.js?sedarim=v2',{signal:AbortSignal.timeout(10000),cache:'no-store'});return r.ok&&(await r.text()).includes('let selectedSeder=')}catch{return false}};
+  const check=async()=>{try{const r=await fetch('https://'+name+'.kolelmelajim.workers.dev/api/version',{signal:AbortSignal.timeout(10000),cache:'no-store'});return r.ok&&(await r.json()).version===version}catch{return false}};
+  // Same commit already live: skip the upload. Any other commit is always published.
   if(!await check())run(['deploy','--keep-vars','--config',file]);
   stage='propagación de instalación';
   let ready=false;for(let i=0;i<8;i++){if(await check()){ready=true;break}await new Promise(r=>setTimeout(r,5000))}if(!ready)throw Error('No se pudo verificar la versión publicada.');

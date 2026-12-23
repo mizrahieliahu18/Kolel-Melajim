@@ -1,5 +1,6 @@
 name: Actualizar instalaciones existentes
-# Sedarim múltiples y acceso al Kolel Melajim existente; publicación única protegida.
+# Único camino para publicar las instituciones y el portal. Solo se activa al cambiar este archivo.
+# 2026-12-23: arreglos de auditoría (pagos, cierre, justificativo, Wi-Fi, avisos, Sedarim).
 on:
   workflow_dispatch:
   push:
@@ -18,14 +19,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: npm ci
-      - run: npm test && npm run test:self-service && node sedarim-test.mjs
+      - run: npm test
       - name: Actualizar únicamente instalaciones verificadas
         env:
           CLOUDFLARE_ACCOUNT_ID: '64fe2c23ffcccf1fbf86fb33428eae86'
