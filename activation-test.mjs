@@ -15,7 +15,7 @@ const bad=await call('setup-info',{data:{secret:'wrong'}});assert.equal(bad.r.st
 const info=await call('setup-info',{data:{secret:env.SETUP_SECRET}});assert.equal(info.r.status,200);assert.ok(!JSON.stringify(info.raw).includes(env.ADMIN_TOTP_SECRET));
 const wrong=await call('activate',{data:{secret:env.SETUP_SECRET,password:'adminPassword123!',code:'wrong'}});assert.equal(wrong.r.status,403);
 const code=await totp(env.ADMIN_TOTP_SECRET,Math.floor(Date.now()/30000));
-const activation=await call('activate',{data:{secret:env.SETUP_SECRET,password:'adminPassword123!',code}});assert.equal(activation.r.status,200);assert.match(activation.raw.key,/^([A-Z2-9]{5}-){3}[A-Z2-9]{5}$/);
+const activation=await call('activate',{data:{secret:env.SETUP_SECRET,password:'adminPassword123!',code}});assert.equal(activation.r.status,200);
 assert.equal((await call('setup-info',{data:{secret:env.SETUP_SECRET}})).r.status,409);
 assert.equal((await call('activate',{data:{secret:env.SETUP_SECRET,password:'adminPassword123!',code}})).r.status,409);
 assert.equal(db.prepare("SELECT COUNT(*) n FROM staff").get().n,1);

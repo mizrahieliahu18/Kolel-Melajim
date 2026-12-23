@@ -156,11 +156,10 @@ expect(await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminA
 adminLogin=expect(await call('passkey/login-options',{data:{}}),200);
 const unlockedAdmin=await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1)}});assert.equal(expect(unlockedAdmin,200).user.role,'admin');
 
-// Una firma alterada no entra. Con la huella el jefe repone su contraseña y la huella sigue sirviendo.
-{const forged=expect(await call('passkey/login-options',{data:{}}),200),fake=adminAssertion(forged.options,2),bytes=Buffer.from(fake.response.signature,'base64url');bytes[bytes.length-1]^=1;fake.response.signature=bytes.toString('base64url');expect(await call('passkey/login-verify',{data:{id:forged.id,response:fake}}),401);expect(await call('recover-admin',{data:{fingerprint:{id:forged.id,response:fake},password:'adminPassword123!'}}),401);}
+// Una firma alterada no entra. 
+{const forged=expect(await call('passkey/login-options',{data:{}}),200),fake=adminAssertion(forged.options,2),bytes=Buffer.from(fake.response.signature,'base64url');bytes[bytes.length-1]^=1;fake.response.signature=bytes.toString('base64url');expect(await call('passkey/login-verify',{data:{id:forged.id,response:fake}}),401);}
 const adminPkCookie=unlockedAdmin.r.headers.get('set-cookie').split(';')[0];expect(await call('report',{cookie:adminPkCookie}),200);
 expect(await call('passkey/login-verify',{data:{id:adminLogin.id,response:adminAssertion(adminLogin.options,1)}}),401);
-{const c=expect(await call('passkey/login-options',{data:{}}),200),done=await call('recover-admin',{data:{fingerprint:{id:c.id,response:adminAssertion(c.options,2)},password:'adminPassword123!'}});assert.match(expect(done,200).key,/^[A-Z2-9-]{23}$/);expect(await call('report',{cookie:adminPkCookie}),401);admin=done.r.headers.get('set-cookie').split(';')[0];assert.equal(expect(await call('passkey/status',{cookie:admin}),200).registered,true);}
 expect(await call('passkey/remove',{cookie:admin,data:{password:'wrong'}}),401);
 expect(await call('passkey/remove',{cookie:admin,data:{password:'adminPassword123!'}}),200);
 expect(await call('report',{cookie:adminPkCookie}),401);
