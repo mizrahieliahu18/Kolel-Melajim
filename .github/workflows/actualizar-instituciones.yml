@@ -1,6 +1,6 @@
 name: Actualizar instalaciones existentes
 # Único camino para publicar las instituciones y el portal. Solo se activa al cambiar este archivo.
-# 2026-12-23: arreglos de auditoría (pagos, cierre, justificativo, Wi-Fi, avisos, Sedarim).
+# 2026-12-23 (2): diseño nuevo, icono del Kolel y pantalla de inicio.
 on:
   workflow_dispatch:
   push:
