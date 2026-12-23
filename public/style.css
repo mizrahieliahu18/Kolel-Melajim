@@ -217,3 +217,6 @@ html:has(body[data-login-screen]){scroll-padding-top:16px}
 .report-tabs{margin:0 0 16px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}.tab-count{display:inline-grid;place-items:center;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:#faf0dc;color:#7a5413;font-size:.75rem;font-variant-numeric:tabular-nums}
 @media(max-width:720px){.report-tabs{grid-template-columns:repeat(6,minmax(0,1fr))}.report-tabs button{grid-column:span 2;padding:10px 4px;gap:6px}.report-tabs button:nth-child(n+4){grid-column:span 3}}
 .onasim-list{list-style:none;margin:0;padding:0}.onasim-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 0;border-top:1px solid var(--line)}.onasim-list div{min-width:0;overflow-wrap:anywhere}.onasim-list small{display:block;color:var(--muted);margin:2px 0 6px}.onasim-list q{quotes:none;font-size:.9375rem}.onasim-list .tag{flex:none}
+
+/* Masked text for secrets outside the sign-in form. */
+.secret-input{-webkit-text-security:disc}.secret-input.is-shown,.secret-input:placeholder-shown{-webkit-text-security:none}

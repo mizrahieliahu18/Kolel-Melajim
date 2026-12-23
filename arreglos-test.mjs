@@ -79,4 +79,7 @@ for(const total of [15,45]){ // Todos reciben: avisos generales, inicio de horar
 { // Un nombre en hebreo se dibuja en el PDF.
  at('2026-11-03T07:00:00-06:00');const t=institution(),a=await t.admin();await t.add(a,'heb',{name:'אברהם כהן',weekdays:'0,1,2,3,4'});const pdf=(await t.call('report-pdf',undefined,a)).toString('latin1');assert.ok(pdf.includes('/Identity-H'));assert.ok(!/\(\?+ \?+\) Tj/.test(pdf));
 }
+{ // El navegador solo puede ofrecer guardar la contraseña al iniciar sesión.
+ const count=f=>(readFileSync(f,'utf8').match(/type=["']password["']/g)||[]).length;assert.equal(count('public/index.html'),1);for(const f of ['public/app.js','public/activar.html','public/activar.js','portal/public/index.html','portal/public/sedarim.html','portal/public/portal.js','portal/public/sedarim.js'])assert.equal(count(f),0,f);assert.ok(!/current-password|new-password/.test(readFileSync('public/app.js','utf8').replace(/if\(input\.type==='password'&&!input\.autocomplete\)[^;]*;/,'')));
+}
 console.log('Arreglos: bajas proporcionales, monto olvidado, IPv6, regla y decisión de días sin verificar, avisos para todos, Sedarim editables, llaves separadas, espacio y PDF hebreo comprobados.');
