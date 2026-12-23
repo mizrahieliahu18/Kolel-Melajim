@@ -5,7 +5,7 @@ import worker from './worker.mjs';
 import {totp,base32} from './mfa.mjs';
 const db=new DatabaseSync(':memory:');db.exec(readFileSync('schema.sql','utf8'));
 const q=(sql,args=[])=>({bind:(...p)=>q(sql,p),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
-let lock=Promise.resolve();const env={DB:{prepare:sql=>q(sql),batch:ss=>{const f=lock.then(async()=>{db.exec('BEGIN');try{const a=[];for(const s of ss)a.push(await s.run());db.exec('COMMIT');return a}catch(e){db.exec('ROLLBACK');throw e}});lock=f.catch(()=>{});return f}},CODE_SECRET:'a'.repeat(64),SETUP_SECRET:'b'.repeat(64),ADMIN_TOTP_SECRET:base32(new TextEncoder().encode('12345678901234567890'))};
+let lock=Promise.resolve();const env={DB:{prepare:sql=>q(sql),batch:ss=>{const f=lock.then(async()=>{db.exec('BEGIN');try{const a=[];for(const s of ss)a.push(await s.run());db.exec('COMMIT');return a}catch(e){db.exec('ROLLBACK');throw e}});lock=f.catch(()=>{});return f}},CODE_SECRET:'a'.repeat(64),SETUP_SECRET:'b'.repeat(64),GOOGLE_CLIENT_ID:'',ADMIN_TOTP_SECRET:base32(new TextEncoder().encode('12345678901234567890'))};
 const origin='https://test.example',pass='FicticioSeguridad123!',RealDate=Date;let tests=0;
 const freeze=instant=>{const time=RealDate.parse(instant);globalThis.Date=class extends RealDate{constructor(...a){super(...(a.length?a:[time]))}static now(){return time}}};
 async function req(path,data,cookie='',ip='192.0.2.5',headers={}){return worker.fetch(new Request(origin+'/api/'+path,{method:data===undefined?'GET':'POST',headers:{origin,cookie,'content-type':'application/json','CF-Connecting-IP':ip,...headers},body:data===undefined?undefined:JSON.stringify(data)}),env)}

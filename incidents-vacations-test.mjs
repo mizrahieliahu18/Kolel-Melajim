@@ -7,7 +7,7 @@ import {toHebrew,period} from './hebrew.mjs';
 import {expandPaidDays} from './paid-repeat.mjs';
 const db=new DatabaseSync(':memory:');db.exec(readFileSync('schema.sql','utf8'));
 const wrap=(sql,args=[])=>({bind:(...p)=>wrap(sql,p),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
-const env={DB:{prepare:sql=>wrap(sql),batch:async ss=>{db.exec('BEGIN');try{const r=[];for(const s of ss)r.push(await s.run());db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'x'.repeat(64),SETUP_SECRET:'z'.repeat(64),ADMIN_TOTP_SECRET:base32(new TextEncoder().encode('12345678901234567890'))};
+const env={DB:{prepare:sql=>wrap(sql),batch:async ss=>{db.exec('BEGIN');try{const r=[];for(const s of ss)r.push(await s.run());db.exec('COMMIT');return r}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'x'.repeat(64),SETUP_SECRET:'z'.repeat(64),GOOGLE_CLIENT_ID:'',ADMIN_TOTP_SECRET:base32(new TextEncoder().encode('12345678901234567890'))};
 const RealDate=Date,origin='https://test.example';let count=0;
 const freeze=day=>{const ms=RealDate.parse(day+'T18:00:00Z');globalThis.Date=class extends RealDate{constructor(...v){super(...(v.length?v:[ms]))}static now(){return ms}}};
 async function request(path,data,cookie='',status=200){const r=await worker.fetch(new Request(origin+'/api/'+path,{method:data===undefined?'GET':'POST',headers:{origin,'Content-Type':'application/json',cookie,'CF-Connecting-IP':'192.0.2.4'},body:data===undefined?undefined:JSON.stringify(data)}),env);const j=await r.json();assert.equal(r.status,status,path+' '+JSON.stringify(j));count++;return {r,j}}

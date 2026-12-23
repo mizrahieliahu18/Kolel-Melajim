@@ -1,6 +1,6 @@
 // Sign in with Google for the administrator. Only the signed identity is read: no password, contacts or mail.
 // The client id is public by design; it is not a secret.
-export const GOOGLE_CLIENT_ID='';
+export const GOOGLE_CLIENT_ID='442428450806-h6t63hkpgp3e60p6j6fjfm2nkpk9fokq.apps.googleusercontent.com';
 export const googleClient=e=>e.GOOGLE_CLIENT_ID??GOOGLE_CLIENT_ID;
 const decode=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0)),part=s=>JSON.parse(new TextDecoder().decode(decode(s)));
 let keys=[],keysAt=0;

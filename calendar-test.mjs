@@ -15,7 +15,7 @@ assert.equal(holiday({year:5787,month:13,day:14},'chol_purim'),'Purim');assert.e
 assert.equal(absenceEstimate(1200000,2).netCents,1120000);assert.equal(absenceEstimate(1000000,3).discountCents,100000);
 const db=new DatabaseSync(':memory:');db.exec(readFileSync('schema.sql','utf8'));
 const wrap=(sql,args=[])=>({bind:(...p)=>wrap(sql,p),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
-const env={DB:{prepare:sql=>wrap(sql),batch:async ss=>{db.exec('BEGIN');try{const a=[];for(const s of ss)a.push(await s.run());db.exec('COMMIT');return a}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'c'.repeat(64),SETUP_SECRET:'d'.repeat(64),ADMIN_TOTP_SECRET:base32(crypto.getRandomValues(new Uint8Array(20)))};
+const env={DB:{prepare:sql=>wrap(sql),batch:async ss=>{db.exec('BEGIN');try{const a=[];for(const s of ss)a.push(await s.run());db.exec('COMMIT');return a}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'c'.repeat(64),SETUP_SECRET:'d'.repeat(64),GOOGLE_CLIENT_ID:'',ADMIN_TOTP_SECRET:base32(crypto.getRandomValues(new Uint8Array(20)))};
 const origin='https://test.example',RealDate=Date;
 function freeze(day,time='14:00:00'){const instant=RealDate.parse(day+'T'+time+'Z');globalThis.Date=class extends RealDate{constructor(...a){super(...(a.length?a:[instant]))}static now(){return instant}}}
 let checks=0;

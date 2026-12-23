@@ -7,7 +7,7 @@ import worker from './worker.mjs';
 import {totp,base32} from './mfa.mjs';
 const db=new DatabaseSync(':memory:');db.exec(readFileSync('schema.sql','utf8'));
 const wrap=(sql,args=[])=>({bind:(...p)=>wrap(sql,p),first:async()=>db.prepare(sql).get(...args)||null,all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)});
-const env={DB:{prepare:sql=>wrap(sql),batch:async statements=>{db.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());db.exec('COMMIT');return results}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'a'.repeat(64),SETUP_SECRET:'b'.repeat(64),ADMIN_TOTP_SECRET:base32(new TextEncoder().encode('12345678901234567890')),ASSETS:{fetch:async()=>new Response('publico')}};
+const env={DB:{prepare:sql=>wrap(sql),batch:async statements=>{db.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());db.exec('COMMIT');return results}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'a'.repeat(64),SETUP_SECRET:'b'.repeat(64),GOOGLE_CLIENT_ID:'',ADMIN_TOTP_SECRET:base32(new TextEncoder().encode('12345678901234567890')),ASSETS:{fetch:async()=>new Response('publico')}};
 const origin='https://test.example';
 async function call(path,{data,ip='192.0.2.5',cookie='',authorization='',site=origin}={}){const r=await worker.fetch(new Request(origin+'/api/'+path,{method:data===undefined?'GET':'POST',headers:{'origin':site,'content-type':'application/json','CF-Connecting-IP':ip,cookie,authorization},body:data===undefined?undefined:JSON.stringify(data)}),env);const raw=r.headers.get('content-type')?.includes('json')?await r.json():new Uint8Array(await r.arrayBuffer());return {r,raw}}
 
