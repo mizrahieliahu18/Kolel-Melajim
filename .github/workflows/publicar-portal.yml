@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -26,7 +26,8 @@ jobs:
       - run: npm ci
       - name: Validar antes de publicar (sin credenciales)
         run: |
-          npm test
+          npm run test:self-service
+          node recovery-test.mjs
       - name: Preparar configuración privada
         env:
           PORTAL_CONTACT: ${{ secrets.PORTAL_CONTACT }}
