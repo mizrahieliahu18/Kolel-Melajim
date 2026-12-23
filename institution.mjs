@@ -35,4 +35,24 @@ const trackedDatabases=new WeakMap();
 // Workers Free counts database queries and outside requests separately, 50 each per run.
 export function remainingBudget(){const store=context.getStore();return store?Math.max(0,45-Math.max(store.queries,store.providers)):1000}
 export function providerCall(){const store=context.getStore();if(store)store.providers++}
-function trackedEnv(e){let db=trackedDatabases.get(e.DB);if(!db){const source=e.DB;db=new Proxy(source,{get(target,key){if(key==='prepare')return sql=>{const store=context.getStore();if(store)store.queries++;return source.prepare(sql)};const value=Reflect.get(target,key);return typeof value==='function'?value.bind(source):value}});trackedDatabases.set(source,db)}const value=Object.create(e);Object.defineProperty(value,'DB',{value:db});return value}
+// Reads of one GET are sent to the database together instead of one by one, and never twice.
+export function joinReads(){const store=context.getStore();if(store)store.reads=new Map()}
+const plainStatements=new WeakMap();
+function joinedRead(source,sql){
+ const load=(args,raw)=>{
+  const store=context.getStore(),key=sql+JSON.stringify(args);if(!store?.reads)return raw.all();if(store.reads.has(key))return store.reads.get(key);
+  store.queries++;const promise=new Promise((resolve,reject)=>{
+   if(!store.waiting){store.waiting=[];const flush=()=>{const list=store.waiting;store.waiting=null;sendTogether(source,list)};Promise.resolve().then(()=>{}).then(()=>{}).then(()=>{}).then(flush)}
+   store.waiting.push({raw,resolve,reject});
+  });store.reads.set(key,promise);return promise;
+ };
+ const make=(args,raw)=>{const statement={bind:(...next)=>make(next,raw.bind(...next)),run:()=>raw.run(),
+  all:async()=>{const r=await load(args,raw);return {...r,results:r.results.map(x=>({...x}))}},
+  first:async column=>{const row=(await load(args,raw)).results[0];return row?column?row[column]:{...row}:null}};plainStatements.set(statement,raw);return statement};
+ return make([],source.prepare(sql));
+}
+async function sendTogether(source,list){
+ const alone=()=>list.forEach(x=>x.raw.all().then(x.resolve,x.reject));if(list.length===1)return alone();
+ try{const out=await source.batch(list.map(x=>x.raw));if(out.length!==list.length||out.some(x=>!Array.isArray(x?.results)))return alone();out.forEach((x,n)=>list[n].resolve(x))}catch{alone()}
+}
+function trackedEnv(e){let db=trackedDatabases.get(e.DB);if(!db){const source=e.DB;db=new Proxy(source,{get(target,key){if(key==='prepare')return sql=>{const store=context.getStore();if(store?.reads){if(/^\s*SELECT\b/i.test(sql))return joinedRead(source,sql);const table=sql.match(/^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)/i)?.[1];if(table)for(const key of store.reads.keys())if(key.includes(table))store.reads.delete(key)}if(store)store.queries++;return source.prepare(sql)};if(key==='batch')return list=>source.batch(list.map(x=>plainStatements.get(x)||x));const value=Reflect.get(target,key);return typeof value==='function'?value.bind(source):value}});trackedDatabases.set(source,db)}const value=Object.create(e);Object.defineProperty(value,'DB',{value:db});return value}

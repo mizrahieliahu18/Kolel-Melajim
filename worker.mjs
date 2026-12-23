@@ -1,6 +1,7 @@
+import {verifyGoogle,googleClient} from './google.mjs';
 import {sederAPI,sederDirectory,scopedSeder,availableSeders,sederPras,sederGroup} from './seders.mjs';
 import {onboardingAPI} from './onboarding.mjs';
-import {currentInstitution,institution,validateInstitution,withInstitution,institutionDay,activePeriod,anyPeriod,institutionPeriods,nextPeriod,themeCSS,brandDeep} from './institution.mjs';
+import {currentInstitution,institution,validateInstitution,withInstitution,joinReads,institutionDay,activePeriod,anyPeriod,institutionPeriods,nextPeriod,themeCSS,brandDeep} from './institution.mjs';
 import {customNoticeAPI,runCustomNotices} from './custom-notices.mjs';
 import {prasPolicy,prasReminderMessage,validatePrasPolicy} from './pras-policy.mjs';
 import {handlePras,sikumRows,sikumPayment} from './sikum.mjs';
@@ -48,7 +49,7 @@ export function networkAddress(value){
 const visitor=r=>networkAddress(ip(r));
 const normalizeActivation=value=>typeof value==='string'?value.normalize('NFC').trim():'';
 const activationMatches=(provided,expected)=>typeof expected==='string'&&expected.length>=32&&equal(normalizeActivation(provided),normalizeActivation(expected));
-async function authorizedNetworks(e){const rows=await all(e,"SELECT key,value FROM settings WHERE key>='network:' AND key<'network;'");const legacy=await setting(e,'network');return [...(legacy?[{id:'legacy',name:'Conexión original',hash:legacy}]:[]),...rows.map(x=>({id:x.key.slice(8),...JSON.parse(x.value)}))]}
+async function authorizedNetworks(e){const [rows,legacy]=await Promise.all([all(e,"SELECT key,value FROM settings WHERE key>='network:' AND key<'network;'"),setting(e,'network')]);return [...(legacy?[{id:'legacy',name:'Conexión original',hash:legacy}]:[]),...rows.map(x=>({id:x.key.slice(8),...JSON.parse(x.value)}))]}
 async function network(e,r){
  const v=ip(r);if(!v)return false;const nets=await authorizedNetworks(e),hash=hmac(e.CODE_SECRET,'network:'+visitor(r));if(nets.some(x=>equal(hash,x.hash)))return true;
  // Networks saved before IPv6 prefixes were supported hold one full address: widen them on first use.
@@ -73,6 +74,19 @@ async function current(e,r){
  if(now-a.last_seen>60000)await run(e,'UPDATE sessions SET last_seen=? WHERE id=?',now,id);
  return a
 }
+// Phones the administrator already used: there the password or the fingerprint is enough. Only keyed fingerprints are kept.
+const DEVICE_DAYS=180,devicePrint=(e,token)=>hmac(e.CODE_SECRET,'admin-device:'+token),validDevice=token=>typeof token==='string'&&/^[a-f0-9]{64}$/.test(token);
+async function knownDevices(e){return JSON.parse(await setting(e,'admin-devices')||'[]').filter(x=>x.at>Date.now()-DEVICE_DAYS*86400000)}
+const saveDevices=(e,list)=>run(e,"INSERT INTO settings VALUES('admin-devices',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(list.slice(-10)));
+async function deviceKnown(e,token){if(!validDevice(token))return false;const print=await devicePrint(e,token),list=await knownDevices(e);if(!list.some(x=>equal(x.id,print)))return false;await saveDevices(e,[...list.filter(x=>x.id!==print),{id:print,at:Date.now()}]);return true}
+async function trustDevice(e,only=false){const token=random();await saveDevices(e,[...(only?[]:await knownDevices(e)),{id:await devicePrint(e,token),at:Date.now()}]);return token}
+// The Google account the administrator linked.
+const linkedGoogle=async e=>googleClient(e)?JSON.parse(await setting(e,'admin-google')||'null'):null;
+const saveGoogle=(e,who)=>run(e,"INSERT INTO settings VALUES('admin-google',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify(who));
+async function startGoogle(e,u,kind='google',user=null,session=null){
+ const id=random(),nonce=random();await e.DB.batch([q(e,'DELETE FROM passkey_challenges WHERE expires<=?',Date.now()),q(e,'INSERT INTO passkey_challenges VALUES(?,?,?,?,?,?,?)',id,kind,user,session,nonce,Date.now()+900000,u.origin)]);return json({id,nonce,client:googleClient(e)});
+}
+async function checkGoogle(e,u,g,kind='google',user=null,session=null){const ch=await consumeChallenge(e,u,g?.id,kind,user,session);return ch?verifyGoogle(g.token,googleClient(e),ch.challenge):null}
 async function verifyAdminCode(e,input){
  if(!decode32(e.ADMIN_TOTP_SECRET))return false;
  if(typeof input!=='string'||!/^\d{6}$/.test(input))return false;
@@ -112,7 +126,7 @@ const periodInfo=p=>({id:p.id,label:p.label,start:p.start,end:p.end,length:p.len
 const periodOptions=today=>institutionPeriods(today,60).map(periodInfo);
 const policyFor=(policies,day)=>({...defaultPolicy,holiday_mode:currentInstitution().holidays,weekdays:currentInstitution().workdays,divisor:currentInstitution().divisor,pay_rule:currentInstitution().calendar==='civil'?'day1':'firstRC',...policies.find(x=>x.effective_day<=day)});
 async function policiesFor(e){const rows=await all(e,"SELECT value FROM settings WHERE key>='policy:' AND key<'policy;'");return rows.map(x=>JSON.parse(x.value)).sort((a,b)=>b.effective_day.localeCompare(a.effective_day))}
-async function exceptionsFor(e,p,user){const rows=user?await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=? AND (user_id IS NULL OR user_id=?)',p.end,p.start,user):await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=?',p.end,p.start);const metadata=await all(e,"SELECT key,value FROM settings WHERE key>='paid-repeat:' AND key<'paid-repeat;'");return expandPaidDays(rows,metadata,p,user)}
+async function exceptionsFor(e,p,user){const [rows,metadata]=await Promise.all([user?all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=? AND (user_id IS NULL OR user_id=?)',p.end,p.start,user):all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=?',p.end,p.start),all(e,"SELECT key,value FROM settings WHERE key>='paid-repeat:' AND key<'paid-repeat;'")]);return expandPaidDays(rows,metadata,p,user)}
 function dayException(user,day,exceptions,policies,h=toHebrew(day)){
  user=profileForDay(user,day);
  const policy=policyFor(policies,day);
@@ -128,7 +142,7 @@ function profileForDay(user,day){const versions=typeof user.profile_history==='s
 function workSchedule(user,day,schedules){const wd=weekday(day);return {...profileForDay(user,day),...(schedules.find(x=>x.user_id===user.id&&x.weekday===wd&&x.start_day<=day&&(!x.end_day||x.end_day>=day))||{})}}
 const incidentFor=(e,p,user)=>user?all(e,'SELECT * FROM incidents WHERE period=? AND user_id=?',p.id,user):all(e,'SELECT * FROM incidents WHERE period=?',p.id);
 function annotatedRows(user,rows,failures,p,today,exceptions,policies,schedules,incidents){return report(user,rows,failures,p,today,exceptions,policies).map(r=>{const schedule=workSchedule(user,r.day,schedules),inc=incidents.find(i=>i.user_id===user.id&&i.day===r.day);const incident=inc?{status:inc.status,reason:inc.reason,review_note:inc.review_note}:null;return {...r,entry:schedule.entry,grace:schedule.grace,incident:today>pendingDeadline(p)?settleExpired(incident,r):incident}})}
-async function closure(e,p){const c=await one(e,'SELECT * FROM period_closures WHERE period=?',p.id);const marker=await one(e,"SELECT detail FROM audit WHERE action='Cierre mensual' AND target=?",p.id);if(!c&&!marker)return null;if(!c||!marker||c.start_day!==anyPeriod(p.id)?.start||c.end_day!==anyPeriod(p.id)?.end||marker.detail!==c.integrity||!equal(c.integrity,await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([c.period,c.closed_at,c.snapshot]))))throw Error('Integridad cierre');const snapshot=JSON.parse(c.snapshot);return {closedAt:c.closed_at,data:snapshot.data,brandName:snapshot.brandName}}
+async function closure(e,p){const [c,marker]=await Promise.all([one(e,'SELECT * FROM period_closures WHERE period=?',p.id),one(e,"SELECT detail FROM audit WHERE action='Cierre mensual' AND target=?",p.id)]);if(!c&&!marker)return null;if(!c||!marker||c.start_day!==anyPeriod(p.id)?.start||c.end_day!==anyPeriod(p.id)?.end||marker.detail!==c.integrity||!equal(c.integrity,await hmac(e.CODE_SECRET,'close-v1:'+JSON.stringify([c.period,c.closed_at,c.snapshot]))))throw Error('Integridad cierre');const snapshot=JSON.parse(c.snapshot);return {closedAt:c.closed_at,data:snapshot.data,brandName:snapshot.brandName}}
 function report(user,rows,failures,p,today,exceptions,policies){
  const map=new Map(rows.map(r=>[r.day,r])), failed=new Map(failures.map(r=>[r.day,r]));
  return p.days.filter(day=>day<=today&&day>=user.start_day&&(!user.end_day||day<=user.end_day)).map(day=>{
@@ -191,6 +205,20 @@ async function consumeChallenge(e,u,id,kind,user=null,session=null){
  if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))return null;
  return one(e,'DELETE FROM passkey_challenges WHERE id=? AND kind=? AND origin=? AND expires>? AND user_id IS ? AND session_id IS ? RETURNING challenge',id,kind,u.origin,Date.now(),user,session)
 }
+// One fingerprint check for entering and for replacing a forgotten password.
+async function checkPasskey(e,u,b){
+ const ch=await consumeChallenge(e,u,b.id,'login');if(!ch)return {response:fail('Verificación vencida',401)};
+ const response=b.response;
+ if(!response||typeof response.id!=='string'||response.id.length>2048)return {response:fail('Credencial inválida',401)};
+ const key=await one(e,'SELECT * FROM passkeys WHERE id=?',response.id);
+ const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role IN ('employee','admin')",key.user_id):null;
+ if(!user||![passkeyHandle(e,user),user.id].some(x=>response.response?.userHandle===b64url(enc.encode(x))))return {response:fail('Credencial no reconocida',401)};
+ let checked;try{checked=await verifyAuthenticationResponse({response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,credential:{id:key.id,publicKey:from64(key.public_key),counter:key.counter}})}catch{return {response:fail('No se pudo validar la credencial',401)}}
+ if(!checked.verified||!checked.authenticationInfo.userVerified)return {response:fail('No se pudo validar la credencial',401)};
+ const updated=await one(e,'UPDATE passkeys SET counter=? WHERE id=? AND counter=? RETURNING id',checked.authenticationInfo.newCounter,key.id,key.counter);
+ if(!updated)return {response:fail('Credencial modificada, vuelve a intentar',409)};
+ return {user,keyId:key.id};
+}
 // Institutions share the portal domain, so the administrator's credential needs its own handle in each one.
 const passkeyHandle=(e,u)=>u.role==='admin'?'admin:'+hmac(e.CODE_SECRET,'passkey-user').slice(0,40):u.id;
 async function createSession(e,a){const t=random(),now=Date.now(),age=a.role==='admin'?14400:604800;
@@ -221,27 +249,45 @@ async function api(r,e,ctx){
  const parsed=m==='POST'?await bodyJSON(r,['/api/branding','/api/onboarding'].includes(p)?1100000:p.startsWith('/api/passkey/')?32000:['/api/schedules','/api/custom-notices','/api/seders','/api/notifications'].includes(p)?20000:p==='/api/absences/decide'?40000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
  if(p==='/api/version'&&m==='GET')return json({version:e.APP_VERSION||'local'});
  if(p==='/api/enrollment-status'&&m==='GET')return json({available:(await setting(e,'onboarding'))==='{"pending":true}'&&!(await one(e,'SELECT 1 FROM staff LIMIT 1'))});
- if(p==='/api/branding'&&m==='GET')return json({...await branding(e),...(e.PORTAL?{switcher:HOME_SLUG}:{})});
+ if(p==='/api/branding'&&m==='GET')return json({...await branding(e),...(await linkedGoogle(e)?{google:true}:{}),...(e.PORTAL?{switcher:HOME_SLUG}:{})});
  if(p==='/api/setup-info'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   if(!await throttle(e,'setup-ip:'+visitor(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('Frase de activación incorrecta',403);
-  if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Autenticador pendiente de configurar',503);
-  return json({key:e.ADMIN_TOTP_SECRET,account:(await branding(e)).name+':admin'});
+  return json({ok:true,google:!!googleClient(e)});
+ }
+ if(p==='/api/google/start'&&m==='POST'){
+  if(!googleClient(e))return fail('La entrada con Google no está disponible.',503);
+  if(!await throttle(e,'google-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r)),30,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  return startGoogle(e,u);
+ }
+ if(p==='/api/google/login'&&m==='POST'){
+  if(!await throttle(e,'google-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r)),30,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  const who=await checkGoogle(e,u,b.google),linked=await linkedGoogle(e);if(!who)return fail('No se pudo comprobar tu cuenta de Google. Vuelve a intentarlo.',401);
+  const admin=linked&&equal(linked.sub,who.sub)?await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1"):null;
+  if(!admin)return fail(who.email+' no es el correo del jefe de esta institución.',403);
+  const session=await createSession(e,admin),set=session.headers.get('set-cookie'),sid=await sha(set.match(/=([a-f0-9]{64});/)[1]);
+  // Having just proved who they are, they may choose a new password without the old one for ten minutes.
+  await run(e,"INSERT INTO settings VALUES('password-pass',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",JSON.stringify({sid,until:Date.now()+600000}));
+  return json({user:person(admin),device:await deviceKnown(e,b.device)?b.device:await trustDevice(e)},200,{'set-cookie':set});
  }
  if(p==='/api/activate'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
   if(!await throttle(e,'activate-ip:'+visitor(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
-  const now=Math.floor(Date.now()/30000),code=String(b.code||'');
-  if(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code))))return fail('Código del autenticador incorrecto',403);
+  const now=Math.floor(Date.now()/30000),code=String(b.code||''),withApp=b.code!==undefined;
+  if(withApp&&(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code)))))return fail('Código del autenticador incorrecto',403);
   if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Contraseña: 8 a 128 caracteres');
+  const who=googleClient(e)?await checkGoogle(e,u,b.google):null;if(googleClient(e)&&!who)return fail('No se pudo comprobar tu cuenta de Google. Vuelve a intentarlo.',401,'google');
   const hash=await password(e,b.password);
   const result=await one(e,"INSERT INTO staff(id,username,name,role,password) SELECT 'admin','admin','Administrador','admin',? WHERE NOT EXISTS(SELECT 1 FROM staff) RETURNING id",hash);
   if(!result)return fail('Ya configurado',409);
   await run(e,"INSERT INTO settings VALUES('branding',?) ON CONFLICT(key) DO NOTHING",JSON.stringify({name:'Kolel Melajim',logo:'/brand-icon.svg'}));
-  if((await setting(e,'onboarding'))==='{"pending":true}')return createSession(e,await one(e,"SELECT * FROM staff WHERE id='admin'"));
-  return json({ok:true});
+  if(!withApp)await run(e,"INSERT INTO settings VALUES('admin-app','off') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+  if(who)await saveGoogle(e,who);
+  const access={device:await trustDevice(e,true)};
+  if((await setting(e,'onboarding'))==='{"pending":true}'){const session=await createSession(e,await one(e,"SELECT * FROM staff WHERE id='admin'"));return json({...access,ok:true},200,{'set-cookie':session.headers.get('set-cookie')})}
+  return json({...access,ok:true});
  }
  if(p==='/api/bootstrap'&&m==='POST'){
   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Falta configurar doble autenticación',503);
@@ -255,22 +301,13 @@ async function api(r,e,ctx){
   if(!await throttle(e,'passkey-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r)),40,300))return fail('Intenta más tarde',429);
   if(p.endsWith('options'))return json(await makeChallenge(e,u,'login',await generateAuthenticationOptions({rpID:u.hostname,userVerification:'required',timeout:90000})));
   if(p.endsWith('verify')){
-   const ch=await consumeChallenge(e,u,b.id,'login');if(!ch)return fail('Verificación vencida',401);
-   const response=b.response;
-   if(!response||typeof response.id!=='string'||response.id.length>2048)return fail('Credencial inválida',401);
-   const key=await one(e,'SELECT * FROM passkeys WHERE id=?',response.id);
-   const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role IN ('employee','admin')",key.user_id):null;
-   if(!user||![passkeyHandle(e,user),user.id].some(x=>response.response?.userHandle===b64url(enc.encode(x))))return fail('Credencial no reconocida',401);
-   let checked;try{checked=await verifyAuthenticationResponse({response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,credential:{id:key.id,publicKey:from64(key.public_key),counter:key.counter}})}catch{return fail('No se pudo validar la credencial',401)}
-   if(!checked.verified||!checked.authenticationInfo.userVerified)return fail('No se pudo validar la credencial',401);
-   const updated=await one(e,'UPDATE passkeys SET counter=? WHERE id=? AND counter=? RETURNING id',checked.authenticationInfo.newCounter,key.id,key.counter);
-   if(!updated)return fail('Credencial modificada, vuelve a intentar',409);
-   return createSession(e,user);
+   const found=await checkPasskey(e,u,b);return found.response||createSession(e,found.user);
   }
  }
  if(p==='/api/recover-admin'&&m==='POST'){
   const ipKey=await hmac(e.CODE_SECRET,'recover-ip:'+visitor(r));
   if(!await throttle(e,'recover:'+ipKey,5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  if(!await throttle(e,'recover-all',30,3600))return fail('Demasiados intentos. Intenta más tarde.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('La frase privada de activación no es correcta.',403,'secret');
   if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Escribe una contraseña de 8 a 128 caracteres.',400,'password');
   const admin=await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1");
@@ -278,10 +315,12 @@ async function api(r,e,ctx){
   if(!await verifyAdminCode(e,b.code))return fail('Código del autenticador incorrecto, vencido o ya usado. Espera el siguiente código.',403,'code');
   const hash=await password(e,b.password),accountKey='login-account:'+await hmac(e.CODE_SECRET,'rate-user:admin|'+visitor(r)),loginIpKey='login-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r));await ensureNotifications(e);
   await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',admin.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=?',admin.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con frase privada y autenticador')]);
-  return createSession(e,{...admin,password:hash});
+  const alert=await noticeStatements(e,admin.id,'Se recuperó el acceso del jefe','Se cambió la contraseña con la frase de activación. Si no fuiste tú, cámbiala en Ajustes.',admin.id,'admin');await e.DB.batch(alert.statements);
+  const session=await createSession(e,{...admin,password:hash});return json({device:await trustDevice(e,true)},200,{'set-cookie':session.headers.get('set-cookie')});
  }
  if(p==='/api/login'&&m==='POST'){
-  const name=typeof b.username==='string'?b.username.trim().replace(/ +/g,' ').toLowerCase():'',pass=b.password;
+  let name=typeof b.username==='string'?b.username.trim().replace(/ +/g,' ').toLowerCase():'';const pass=b.password,linked=await linkedGoogle(e);
+  if(linked&&name===linked.email)name='admin';
   if(!/^[a-z0-9._ -]{3,40}$/.test(name)||typeof pass!=='string'||pass.length>128)return fail('Usuario o contraseña incorrectos',401);
   // Store only a keyed fingerprint of the connecting network for abuse throttling.
   const ipKey=await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r));
@@ -290,13 +329,21 @@ async function api(r,e,ctx){
   const dummy='0'.repeat(64)+':'+'0'.repeat(64);
   const good=await verify(e,pass,a?.password||dummy);
   if(!a||!good)return fail('Usuario o contraseña incorrectos',401);
+  let device;
   if(a.role==='admin'){
-   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Doble autenticación no configurada',503);
-   if(!await verifyAdminCode(e,b.code))return fail('Código de seguridad incorrecto, vencido o ya usado',401);
+   // A new phone confirms once with Google (or with the six digits, while no Google account is linked).
+   if(!await deviceKnown(e,b.device)){
+    if(linked)return json({error:'Es la primera vez en este teléfono. Entra con Google.',second:'google'},401);
+    if(await setting(e,'admin-app')!=='off'){
+     const code=String(b.code||'').trim();if(!code)return json({error:'Es la primera vez en este teléfono. Escribe el código de 6 números de tu app.',field:'code',second:'codigo'},401);
+     if(!await verifyAdminCode(e,code))return json({error:'El código no es correcto, venció o ya se usó.',field:'code',second:'codigo'},401);
+    }
+    device=await trustDevice(e);
+   }
   }
   const t=random(),now=Date.now(),age=a.role==='admin'?14400:604800;
   await e.DB.batch([q(e,'DELETE FROM attempts WHERE updated<?',now-86400000),q(e,'DELETE FROM sessions WHERE expires<=?',now),q(e,'INSERT INTO sessions VALUES(?,?,?,?,?)',await sha(t),a.id,now+age*1000,now,await version(e,a.role))]);
-  return json({user:person(a)},200,{'set-cookie':cookie(t,age)});
+  return json({user:person(a),...(device?{device}:{})},200,{'set-cookie':cookie(t,age)});
  }
  const account=await current(e,r);if(!account)return fail('Inicia sesión',401);
  const a=['/api/me','/api/checkin','/api/location-check','/api/incidents'].includes(p)?await scopedSeder(e,account,u.searchParams.get('seder')):account;
@@ -341,11 +388,30 @@ async function api(r,e,ctx){
    await e.DB.batch([q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,"DELETE FROM passkey_challenges WHERE user_id=?",a.id),q(e,'DELETE FROM sessions WHERE user_id=? AND id<>?',a.id,sid)]);await audit(e,a.id,'Revocar llaves de acceso',a.id,'');return json({ok:true});
   }
  }
+ if(p==='/api/google/link-start'&&m==='POST'){
+  if(a.role!=='admin')return fail('Sin permiso',403);if(!googleClient(e))return fail('La entrada con Google no está disponible.',503);
+  if(!await throttle(e,'change:'+a.id,5,300))return fail('Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',429);
+  if(typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,a.password))return fail('La contraseña no es correcta.',400,'password');
+  return startGoogle(e,u,'google-link',a.id,await sha(sessionToken(r)));
+ }
+ if(p==='/api/google/link'&&m==='POST'){
+  if(a.role!=='admin')return fail('Sin permiso',403);
+  const who=await checkGoogle(e,u,b.google,'google-link',a.id,await sha(sessionToken(r)));if(!who)return fail('No se pudo comprobar tu cuenta de Google. Vuelve a intentarlo.',401);
+  await saveGoogle(e,who);await audit(e,a.id,'Correo de Google',a.id,'Correo vinculado para entrar');await ensureNotifications(e);const alert=await noticeStatements(e,a.id,'Correo vinculado','Ya puedes entrar con '+who.email+'. Si no fuiste tú, cambia tu contraseña en Ajustes.',a.id,'admin');await e.DB.batch(alert.statements);
+  return json({email:who.email,device:await deviceKnown(e,b.device)?b.device:await trustDevice(e)});
+ }
  if(p==='/api/password'&&m==='POST'){
   if(typeof b.next!=='string'||b.next.length<8||b.next.length>128)return fail('La nueva contraseña debe tener entre 8 y 128 caracteres.',400,'next');
   if(!await throttle(e,'change:'+a.id,5,300))return fail('Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',429);
+  const sid=await sha(sessionToken(r)),pass=a.role==='admin'&&b.current===undefined?JSON.parse(await setting(e,'password-pass')||'null'):null;
+  if(pass?.sid===sid&&pass.until>Date.now()){
+   // Forgotten password: keep this session and this phone, close every other one.
+   const hash=await password(e,b.next),print=validDevice(b.device)?await devicePrint(e,b.device):'';await saveDevices(e,(await knownDevices(e)).filter(x=>x.id===print));
+   await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=? AND id<>?',a.id,sid),q(e,"DELETE FROM settings WHERE key='password-pass'")]);await audit(e,a.id,'Recuperación de acceso',a.id,'Contraseña nueva con Google');return json({ok:true,kept:true});
+  }
   if(typeof b.current!=='string'||b.current.length>128||!await verify(e,b.current,a.password))return fail('La contraseña actual no es correcta.',400,'current');
   const hash=await password(e,b.next);await ensureNotifications(e);
+  if(a.role==='admin'){const print=validDevice(b.device)?await devicePrint(e,b.device):'';await saveDevices(e,(await knownDevices(e)).filter(x=>x.id===print))}
   await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',a.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
 
@@ -417,17 +483,20 @@ async function api(r,e,ctx){
  }
  if(p==='/api/me'&&m==='GET'){
   const now=local(),p=resolvePeriod(u.searchParams,now.day);if(!p)return fail('Mes inválido');
-  const frozen=await closure(e,p),recs=frozen?[]:await all(e,'SELECT * FROM attendance WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end);
+  // Everything this answer needs is asked at once; the lines below find it already read.
+  joinReads();const mine=()=>all(e,'SELECT * FROM attendance WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end),failed=()=>all(e,'SELECT * FROM verification_failures WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end),failedToday=()=>one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),arrivedToday=()=>one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day),payRates=()=>all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id),worker=a.role==='employee';
+  await Promise.allSettled([closure(e,p),mine(),reportEvents(e,p,a.id),policiesFor(e),exceptionsFor(e,p,a.id),schedulesFor(e,a.id),failed(),incidentFor(e,p,a.id),exceptionsFor(e,{start:now.day,end:now.day},a.id),prasPolicy(e,p.id),branding(e),setting(e,'onboarding'),authorizedNetworks(e),geofence(e),failedToday(),arrivedToday(),...(worker?[payRates(),sederDirectory(e),availableSeders(e,account,now.day),unjustifiedDay(e,a,now.day),...(currentInstitution().modules.pras?[sikumRows(e,p.id,a.id)]:[])]:[linkedGoogle(e)])]);
+  const frozen=await closure(e,p),recs=frozen?[]:await mine();
   if(!frozen&&!await verifiedRows(e,recs,await reportEvents(e,p,a.id)))return fail('Integridad de registros no comprobada',409);
   if(now.day<p.start||now.day>p.end){const todays=await all(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,now.day);if(!await verifiedRows(e,todays,await reportEvents(e,{start:now.day,end:now.day},a.id)))return fail('Integridad de registros no comprobada',409)}
   const policies=await policiesFor(e),exceptions=await exceptionsFor(e,p,a.id);
   const schedules=await schedulesFor(e,a.id),frozenUser=frozen?.data.find(x=>x.user.id===a.id);
-  const rows=frozen?(frozenUser?.rows||[]):annotatedRows(a,recs,await all(e,'SELECT * FROM verification_failures WHERE user_id=? AND day BETWEEN ? AND ?',a.id,p.start,p.end),p,now.day,exceptions,policies,schedules,await incidentFor(e,p,a.id));
+  const rows=frozen?(frozenUser?.rows||[]):annotatedRows(a,recs,await failed(),p,now.day,exceptions,policies,schedules,await incidentFor(e,p,a.id));
   const todayEx=now.day<a.start_day?{status:'Aún no inicia',reason:'Inicio laboral: '+a.start_day}:dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),policies);
-  const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
+  const rates=worker?await payRates():[];
   const awardPolicy=a.role==='employee'?sederPras(await sederDirectory(e),a.id,await prasPolicy(e,p.id),p.start):await prasPolicy(e,p.id);
   const myPras=a.role==='employee'&&!frozen&&currentInstitution().modules.pras?(await sikumRows(e,p.id,a.id))[0]:null;
-  return json({accountId:account.id,sedarim:a.role==='employee'?await availableSeders(e,account,now.day):[],institutionName:(await branding(e)).name,pendingUnverified:a.role==='employee'?await unjustifiedDay(e,a,now.day,policies):null,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  return json({accountId:account.id,...(a.role==='admin'&&googleClient(e)?{google:(await linkedGoogle(e))?.email||null}:{}),sedarim:a.role==='employee'?await availableSeders(e,account,now.day):[],institutionName:(await branding(e)).name,pendingUnverified:a.role==='employee'?await unjustifiedDay(e,a,now.day,policies):null,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await failedToday(),todayRecord:await arrivedToday()});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);
@@ -672,12 +741,14 @@ async function api(r,e,ctx){
  }
  if(((p==='/api/report'||p==='/api/export'||p==='/api/report-pdf')&&m==='GET')||(p==='/api/close'&&m==='POST')){
   const now=local(),period=resolvePeriod(p==='/api/close'?new URLSearchParams({period:String(b.period||'')}):u.searchParams,now.day);if(!period)return fail('Mes inválido');
+  const people=()=>all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) AS profile_history,(SELECT value FROM settings WHERE key='staff-end:'||staff.id) AS end_day FROM staff WHERE role='employee' ORDER BY name"),arrivals=()=>all(e,'SELECT * FROM attendance WHERE day BETWEEN ? AND ?',period.start,period.end),unproved=()=>all(e,'SELECT * FROM verification_failures WHERE day BETWEEN ? AND ?',period.start,period.end),payRates=()=>all(e,'SELECT * FROM pay_rates ORDER BY effective_day DESC');
+  if(p==='/api/report'){joinReads();await Promise.allSettled([closure(e,period),people(),arrivals(),unproved(),reportEvents(e,period),policiesFor(e),exceptionsFor(e,period),payRates(),schedulesFor(e),incidentFor(e,period),prasPolicy(e,period.id),sederDirectory(e),...(currentInstitution().modules.pras?[sikumRows(e,period.id)]:[])])}
   const frozen=await closure(e,period);let data=frozen?.data,incidents=[],recs=[],failures=[],sikums=[],lateMatters=false;
   if(!frozen){
-   const staff=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) AS profile_history,(SELECT value FROM settings WHERE key='staff-end:'||staff.id) AS end_day FROM staff WHERE role='employee' ORDER BY name");
-   recs=await all(e,'SELECT * FROM attendance WHERE day BETWEEN ? AND ?',period.start,period.end);failures=await all(e,'SELECT * FROM verification_failures WHERE day BETWEEN ? AND ?',period.start,period.end);
+   const staff=await people();
+   recs=await arrivals();failures=await unproved();
    if(!await verifiedRows(e,recs,await reportEvents(e,period)))return fail('Integridad de registros no comprobada',409);
-   const policies=await policiesFor(e),exceptions=await exceptionsFor(e,period),rates=await all(e,'SELECT * FROM pay_rates ORDER BY effective_day DESC'),schedules=await schedulesFor(e);incidents=await incidentFor(e,period);
+   const policies=await policiesFor(e),exceptions=await exceptionsFor(e,period),rates=await payRates(),schedules=await schedulesFor(e);incidents=await incidentFor(e,period);
    staff.splice(0,staff.length,...staff.filter(s=>!s.end_day||s.end_day>=period.start));
    staff.sort((a,b)=>a.name.localeCompare(b.name,'es',{sensitivity:'base'})||a.username.localeCompare(b.username));
    sikums=currentInstitution().modules.pras?await sikumRows(e,period.id):[];const awardPolicy=await prasPolicy(e,period.id),directory=await sederDirectory(e);
@@ -746,6 +817,13 @@ export async function remindArrivals(e){
  const rank=item=>item.notice.category==='deadline'?0:prior.has(item.notice.id)?3:item.notice.category==='reminders'?1:2;eligible.sort((a,b)=>rank(a)-rank(b));
  await deliverPersonalReminders(e,eligible);
 }
+// Without a linked mail the administrator could be locked out: one notice a week until it is there, never on Friday or Saturday.
+async function remindMail(e){
+ const now=local();if(!googleClient(e)||now.time.slice(3,5)!=='00'||now.time<'10:00'||now.time>'19:59')return;
+ const date=new Date(now.day+'T12:00:00Z');if(date.getUTCDay()>4||await linkedGoogle(e)||(mode=>mode!=='none'&&holiday(toHebrew(now.day),mode))(policyFor(await policiesFor(e),now.day).holiday_mode)||!await one(e,"SELECT 1 FROM staff WHERE role='admin' AND active=1"))return;
+ const id='correo:'+civil(Math.floor(date/86400000)-date.getUTCDay());await ensureNotifications(e);if(await one(e,'SELECT 1 FROM notices WHERE id=?',id))return;
+ const notice=await noticeStatements(e,'system','Falta tu correo','Agrégalo para poder entrar si olvidas tu contraseña o cambias de teléfono. Toca aquí y elige Vincula tu correo.',null,'admin','general',id);await e.DB.batch(notice.statements);await deliverNotice(e,id);
+}
 // One notice a month, on a working day, only when something is still waiting for the administrator.
 export async function remindPending(e){
  const now=local(),minute=min(now.time);if(minute<600||minute>602)return;
@@ -760,7 +838,10 @@ export async function remindPending(e){
 // An image inside an SVG icon is never loaded by phones, so the built-in logo is always served as a real PNG.
 const ownLogo=brand=>brand.logo==='/brand-icon.svg';
 async function brandImage(r,e,path){const res=await e.ASSETS.fetch(new Request(new URL(path,r.url)));return new Response(res.body,{status:res.status,headers:{...SECURITY,'Content-Type':'image/png','Cache-Control':'no-cache'}})}
-async function serveRequest(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);if(['/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(path)){const brand=await branding(e);const png=path==='/icon-192.png'?(brand.icon_small||brand.icon_png):brand.icon_png;if(png)return new Response(Uint8Array.from(atob(png.split(',')[1]),c=>c.charCodeAt(0)),{headers:{...SECURITY,'Content-Type':'image/png','Cache-Control':'no-cache'}});if(ownLogo(brand))return brandImage(r,e,path==='/icon-512.png'?'/brand-512.png':'/brand-192.png');if(brand.name!==defaultBrand.name)return new Response('No encontrado',{status:404,headers:SECURITY})}if(path==='/theme.css')return new Response(themeCSS(currentInstitution()),{headers:{...SECURITY,'Content-Type':'text/css','Cache-Control':'no-cache'}});if(path==='/manifest.json'){const brand=await branding(e);return json({id:'/',name:brand.name,short_name:brand.name,start_url:'/',scope:'/',display:'standalone',shortcuts:[{name:'Registrar llegada',short_name:'Registrar',description:'Registra tu llegada con un toque',url:'/?registro=ahora',icons:[{src:'/atajo-llegada.png',sizes:'192x192',type:'image/png'}]},{name:'Mis avisos',short_name:'Avisos',url:'/?avisos=1',icons:[{src:'/atajo-avisos.png',sizes:'192x192',type:'image/png'}]}],background_color:ownLogo(brand)?'#2d2e2d':brandDeep(currentInstitution()),theme_color:brandDeep(currentInstitution()),icons:ownLogo(brand)&&!brand.icon_png?[{src:'/icon-192.png?v=3',sizes:'192x192',type:'image/png',purpose:'any'},{src:'/icon-512.png?v=3',sizes:'512x512',type:'image/png',purpose:'any'},{src:'/brand-maskable.png',sizes:'512x512',type:'image/png',purpose:'maskable'}]:[...(brand.icon_small?[{src:'/icon-192.png',sizes:'192x192',type:'image/png',purpose:'any'}]:[]),...(brand.icon_png?[{src:'/icon-512.png',sizes:'512x512',type:'image/png',purpose:'any'}]:[]),{src:'/app-icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any'}]})}if(path==='/app-icon.svg'){const brand=await branding(e);if(ownLogo(brand))return brandImage(r,e,'/brand-512.png');const initials=brand.name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').replace(/[^A-Za-z0-9א-ת]/g,'');const logo=typeof brand.logo==='string'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(brand.logo)?'<image href="'+brand.logo+'" x="32" y="32" width="448" height="448" preserveAspectRatio="xMidYMid meet"/>':'<text x="256" y="310" fill="white" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="180">'+initials+'</text>';return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="100" fill="'+currentInstitution().primary+'"/>'+logo+'</svg>',{headers:{...SECURITY,'Content-Type':'image/svg+xml','Cache-Control':'no-cache'}})}if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg','/brand-maskable.png','/frank-latin.woff2','/frank-hebrew.woff2','/numeros.woff2','/atajo-llegada.png','/atajo-avisos.png','/aviso-marca.png','/aviso-llegada.png','/aviso-limite.png','/aviso-pras.png','/aviso-listo.png','/aviso-general.png'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);let res=await e.ASSETS.fetch(r);if(['/','/index.html','/activar','/activar.html','/offline.html'].includes(path)&&res.headers.get('content-type')?.includes('text/html')){const brand=await branding(e),safe=brand.name.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));res=new Response((await res.text()).replaceAll('Kolel Melajim',safe).replaceAll('/brand-icon.svg','/app-icon.svg'),{status:res.status,headers:{'content-type':'text/html; charset=utf-8'}})}const headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual',r.method,new URL(r.url).pathname,err?.name,String(err?.message||'').slice(0,200));return fail('Error del servidor',500)}}
+// The program itself is the same for everyone: it is served without asking the database, and pictures stay on the phone.
+const FIXED=new Set(['/app.js','/style.css','/sw.js','/activar.js','/entrar-google.js','/google','/google.html','/google-regreso.js','/icon.svg','/brand-icon.svg','/brand-maskable.png','/frank-latin.woff2','/frank-hebrew.woff2','/numeros.woff2','/atajo-llegada.png','/atajo-avisos.png','/aviso-marca.png','/aviso-llegada.png','/aviso-limite.png','/aviso-pras.png','/aviso-listo.png','/aviso-general.png']);
+async function fixedFile(r,e,path){const res=await e.ASSETS.fetch(r),headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);headers.set('Cache-Control',/\.(woff2|png)$/.test(path)?'public, max-age=604800':'no-cache');return new Response(res.body,{status:res.status,headers})}
+async function serveRequest(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);if(['/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(path)){const brand=await branding(e);const png=path==='/icon-192.png'?(brand.icon_small||brand.icon_png):brand.icon_png;if(png)return new Response(Uint8Array.from(atob(png.split(',')[1]),c=>c.charCodeAt(0)),{headers:{...SECURITY,'Content-Type':'image/png','Cache-Control':'no-cache'}});if(ownLogo(brand))return brandImage(r,e,path==='/icon-512.png'?'/brand-512.png':'/brand-192.png');if(brand.name!==defaultBrand.name)return new Response('No encontrado',{status:404,headers:SECURITY})}if(path==='/theme.css')return new Response(themeCSS(currentInstitution()),{headers:{...SECURITY,'Content-Type':'text/css','Cache-Control':'no-cache'}});if(path==='/manifest.json'){const brand=await branding(e);return json({id:'/',name:brand.name,short_name:brand.name,start_url:'/',scope:'/',display:'standalone',shortcuts:[{name:'Registrar llegada',short_name:'Registrar',description:'Registra tu llegada con un toque',url:'/?registro=ahora',icons:[{src:'/atajo-llegada.png',sizes:'192x192',type:'image/png'}]},{name:'Mis avisos',short_name:'Avisos',url:'/?avisos=1',icons:[{src:'/atajo-avisos.png',sizes:'192x192',type:'image/png'}]}],background_color:ownLogo(brand)?'#2d2e2d':brandDeep(currentInstitution()),theme_color:brandDeep(currentInstitution()),icons:ownLogo(brand)&&!brand.icon_png?[{src:'/icon-192.png?v=3',sizes:'192x192',type:'image/png',purpose:'any'},{src:'/icon-512.png?v=3',sizes:'512x512',type:'image/png',purpose:'any'},{src:'/brand-maskable.png',sizes:'512x512',type:'image/png',purpose:'maskable'}]:[...(brand.icon_small?[{src:'/icon-192.png',sizes:'192x192',type:'image/png',purpose:'any'}]:[]),...(brand.icon_png?[{src:'/icon-512.png',sizes:'512x512',type:'image/png',purpose:'any'}]:[]),{src:'/app-icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any'}]})}if(path==='/app-icon.svg'){const brand=await branding(e);if(ownLogo(brand))return brandImage(r,e,'/brand-512.png');const initials=brand.name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').replace(/[^A-Za-z0-9א-ת]/g,'');const logo=typeof brand.logo==='string'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(brand.logo)?'<image href="'+brand.logo+'" x="32" y="32" width="448" height="448" preserveAspectRatio="xMidYMid meet"/>':'<text x="256" y="310" fill="white" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="180">'+initials+'</text>';return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="100" fill="'+currentInstitution().primary+'"/>'+logo+'</svg>',{headers:{...SECURITY,'Content-Type':'image/svg+xml','Cache-Control':'no-cache'}})}if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/entrar-google.js','/google','/google.html','/google-regreso.js','/brand-icon.svg','/brand-maskable.png','/frank-latin.woff2','/frank-hebrew.woff2','/numeros.woff2','/atajo-llegada.png','/atajo-avisos.png','/aviso-marca.png','/aviso-llegada.png','/aviso-limite.png','/aviso-pras.png','/aviso-listo.png','/aviso-general.png'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);let res=await e.ASSETS.fetch(r);if(['/','/index.html','/activar','/activar.html','/offline.html'].includes(path)&&res.headers.get('content-type')?.includes('text/html')){const brand=await branding(e),safe=brand.name.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));res=new Response((await res.text()).replaceAll('Kolel Melajim',safe).replaceAll('/brand-icon.svg','/app-icon.svg'),{status:res.status,headers:{'content-type':'text/html; charset=utf-8'}})}const headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/entrar-google.js','/activar.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual',r.method,new URL(r.url).pathname,err?.name,String(err?.message||'').slice(0,200));return fail('Error del servidor',500)}}
 
 // The installed Kolel app also opens the person's other institutions, so nobody needs a second app.
 const HOME_SLUG='kolel-melajim';
@@ -773,7 +854,7 @@ function otherInstitutions(r,e){
 export default {
  scheduled(event,e,ctx){ctx.waitUntil(withInstitution(e,async scoped=>{
   if((await setting(scoped,'onboarding'))==='{"pending":true}')return;
-  await remindArrivals(scoped);await drainPushQueue(scoped);await remindPending(scoped);
+  await remindArrivals(scoped);await drainPushQueue(scoped);await remindPending(scoped);await remindMail(scoped);
   let shared;
   await runCustomNotices(scoped,{scheduleFor:async user=>{
    const day=local().day;if(!shared)shared=await Promise.all([schedulesFor(scoped),exceptionsFor(scoped,{start:day,end:day}),policiesFor(scoped),all(scoped,'SELECT user_id FROM attendance WHERE day=?',day)]);
@@ -781,5 +862,5 @@ export default {
    return {...config,workday:day>=user.start_day&&!dayException(user,day,exceptions,policies),registered:attendance.some(x=>x.user_id===user.id)};
   }});
  }))},
- async fetch(r,e,ctx){try{if(e.PORTAL&&sharedPath(new URL(r.url).pathname))return await otherInstitutions(r,e);return await withInstitution(e,scoped=>serveRequest(r,scoped,ctx))}catch(err){console.error('Configuración no disponible',err?.name,String(err?.message||'').slice(0,200));return fail('No se pudo cargar la configuración. Intenta nuevamente.',503)}}
+ async fetch(r,e,ctx){try{const path=new URL(r.url).pathname;if(e.PORTAL&&sharedPath(path))return await otherInstitutions(r,e);if(['GET','HEAD'].includes(r.method)&&FIXED.has(path))return await fixedFile(r,e,path);return await withInstitution(e,scoped=>serveRequest(r,scoped,ctx))}catch(err){console.error('Configuración no disponible',err?.name,String(err?.message||'').slice(0,200));return fail('No se pudo cargar la configuración. Intenta nuevamente.',503)}}
 };

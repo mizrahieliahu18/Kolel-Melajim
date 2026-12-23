@@ -9,8 +9,8 @@ import {monthOrder,period,yearLength} from './hebrew.mjs';
 const temp=mkdtempSync(join(tmpdir(),'puntual-audit-')),RealDate=Date;
 let db=new DatabaseSync(':memory:');db.exec(readFileSync('schema.sql','utf8'));
 let qcount=0,requests=0,sqlTotal=0,maxQueries=0,byRoute={},maxDailyRequests=0,dailyRequests=0,dayKey='',assertions=0;
-const wrap=(sql,args=[])=>({bind:(...p)=>wrap(sql,p),first:async()=>{qcount++;return db.prepare(sql).get(...args)||null},all:async()=>{qcount++;return {results:db.prepare(sql).all(...args)}},run:async()=>{qcount++;return db.prepare(sql).run(...args)}});
-const env={DB:{prepare:sql=>wrap(sql),batch:async ss=>{db.exec('BEGIN');try{const a=[];for(const s of ss)a.push(await s.run());db.exec('COMMIT');return a}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'f'.repeat(64),SETUP_SECRET:'e'.repeat(64),ADMIN_TOTP_SECRET:base32(crypto.getRandomValues(new Uint8Array(20)))};
+const wrap=(sql,args=[])=>({read:/^\s*SELECT/i.test(sql),bind:(...p)=>wrap(sql,p),first:async()=>{qcount++;return db.prepare(sql).get(...args)||null},all:async()=>{qcount++;return {results:db.prepare(sql).all(...args)}},run:async()=>{qcount++;return db.prepare(sql).run(...args)}});
+const env={DB:{prepare:sql=>wrap(sql),batch:async ss=>{db.exec('BEGIN');try{const a=[];for(const s of ss)a.push(await (s.read?s.all():s.run()));db.exec('COMMIT');return a}catch(e){db.exec('ROLLBACK');throw e}}},CODE_SECRET:'f'.repeat(64),SETUP_SECRET:'e'.repeat(64),GOOGLE_CLIENT_ID:'',ADMIN_TOTP_SECRET:base32(crypto.getRandomValues(new Uint8Array(20)))};
 const origin='https://test.example',password='PruebaFicticia123!';
 let simulatedDay='';
 function freeze(day,time='14:00:00'){simulatedDay=day;const instant=RealDate.parse(day+'T'+time+'Z');globalThis.Date=class extends RealDate{constructor(...a){super(...(a.length?a:[instant]))}static now(){return instant}}}
