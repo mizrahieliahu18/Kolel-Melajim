@@ -1,11 +1,11 @@
-import {sederAPI,sederDirectory,sederLink,scopedSeder,availableSeders,sederPras,sederGroup} from './seders.mjs';
+import {sederAPI,sederDirectory,scopedSeder,availableSeders,sederPras,sederGroup} from './seders.mjs';
 import {onboardingAPI} from './onboarding.mjs';
 import {currentInstitution,institution,validateInstitution,withInstitution,institutionDay,activePeriod,anyPeriod,institutionPeriods,nextPeriod,themeCSS} from './institution.mjs';
 import {customNoticeAPI,runCustomNotices} from './custom-notices.mjs';
 import {prasPolicy,prasReminderMessage,validatePrasPolicy} from './pras-policy.mjs';
 import {handlePras,sikumRows,sikumPayment} from './sikum.mjs';
 import {expandPaidDays,makePaidVersion,updatePaidVersions} from './paid-repeat.mjs';
-import {sendDevicePush,ensurePersonalReminders,deliverPersonalReminder,ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
+import {sendDevicePush,ensurePersonalReminders,deliverPersonalReminders,drainPushQueue,ensureNotifications,validSubscription,noticeStatements,deliverNotice,notificationPreferences,notificationDefaults} from './notifications.mjs';
 import {pdfReport} from './pdf-report.mjs';
 import {createHmac} from 'node:crypto';
 import {generateRegistrationOptions,verifyRegistrationResponse,generateAuthenticationOptions,verifyAuthenticationResponse} from '@simplewebauthn/server';
@@ -37,10 +37,24 @@ const min=t=>Number(t.slice(0,2))*60+Number(t.slice(3,5));
 const classify=(user,time)=>min(time)<=min(user.entry)+user.grace?'Puntual':'Retardo';
 const setting=async(e,k)=>(await one(e,'SELECT value FROM settings WHERE key=?',k))?.value;
 const ip=r=>r.headers.get('CF-Connecting-IP')||'';
+// Every phone on one IPv6 Wi-Fi has its own address; only the /64 prefix identifies the network.
+export function networkAddress(value){
+ if(!value.includes(':'))return value;
+ const mapped=value.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);if(mapped)return mapped[1];
+ const [head,tail]=value.toLowerCase().split('::'),left=head?head.split(':'):[],right=tail?tail.split(':'):[];
+ const full=tail===undefined?left:[...left,...Array(Math.max(0,8-left.length-right.length)).fill('0'),...right];
+ return full.slice(0,4).map(x=>parseInt(x||'0',16).toString(16)).join(':')+'::/64';
+}
+const visitor=r=>networkAddress(ip(r));
 const normalizeActivation=value=>typeof value==='string'?value.normalize('NFC').trim():'';
 const activationMatches=(provided,expected)=>typeof expected==='string'&&expected.length>=32&&equal(normalizeActivation(provided),normalizeActivation(expected));
-async function authorizedNetworks(e){const rows=await all(e,"SELECT key,value FROM settings WHERE key LIKE 'network:%'");const legacy=await setting(e,'network');return [...(legacy?[{id:'legacy',name:'Conexión original',hash:legacy}]:[]),...rows.map(x=>({id:x.key.slice(8),...JSON.parse(x.value)}))]}
-async function network(e,r){const v=ip(r);if(!v)return false;const hash=await hmac(e.CODE_SECRET,'network:'+v);return (await authorizedNetworks(e)).some(x=>equal(hash,x.hash))}
+async function authorizedNetworks(e){const rows=await all(e,"SELECT key,value FROM settings WHERE key>='network:' AND key<'network;'");const legacy=await setting(e,'network');return [...(legacy?[{id:'legacy',name:'Conexión original',hash:legacy}]:[]),...rows.map(x=>({id:x.key.slice(8),...JSON.parse(x.value)}))]}
+async function network(e,r){
+ const v=ip(r);if(!v)return false;const nets=await authorizedNetworks(e),hash=hmac(e.CODE_SECRET,'network:'+visitor(r));if(nets.some(x=>equal(hash,x.hash)))return true;
+ // Networks saved before IPv6 prefixes were supported hold one full address: widen them on first use.
+ const exact=v.includes(':')?hmac(e.CODE_SECRET,'network:'+v):'',old=exact&&nets.find(x=>equal(exact,x.hash));if(!old)return false;
+ await e.DB.batch([q(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING','network:'+hash,JSON.stringify({name:old.name,hash})),q(e,'DELETE FROM settings WHERE key=?',old.id==='legacy'?'network':'network:'+old.id)]);return true;
+}
 
 const validPoint=(lat,lon)=>typeof lat==='number'&&typeof lon==='number'&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180;
 const validAccuracy=n=>typeof n==='number'&&Number.isFinite(n)&&n>=0;
@@ -97,8 +111,8 @@ function resolvePeriod(params,today){
 const periodInfo=p=>({id:p.id,label:p.label,start:p.start,end:p.end,length:p.length,hebrew:p.hebrew,nextPayDate:p.nextPayDate});
 const periodOptions=today=>institutionPeriods(today,60).map(periodInfo);
 const policyFor=(policies,day)=>({...defaultPolicy,holiday_mode:currentInstitution().holidays,weekdays:currentInstitution().workdays,divisor:currentInstitution().divisor,pay_rule:currentInstitution().calendar==='civil'?'day1':'firstRC',...policies.find(x=>x.effective_day<=day)});
-async function policiesFor(e){const rows=await all(e,"SELECT value FROM settings WHERE key LIKE 'policy:%'");return rows.map(x=>JSON.parse(x.value)).sort((a,b)=>b.effective_day.localeCompare(a.effective_day))}
-async function exceptionsFor(e,p,user){const rows=user?await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=? AND (user_id IS NULL OR user_id=?)',p.end,p.start,user):await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=?',p.end,p.start);const metadata=await all(e,"SELECT key,value FROM settings WHERE key LIKE 'paid-repeat:%'");return expandPaidDays(rows,metadata,p,user)}
+async function policiesFor(e){const rows=await all(e,"SELECT value FROM settings WHERE key>='policy:' AND key<'policy;'");return rows.map(x=>JSON.parse(x.value)).sort((a,b)=>b.effective_day.localeCompare(a.effective_day))}
+async function exceptionsFor(e,p,user){const rows=user?await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=? AND (user_id IS NULL OR user_id=?)',p.end,p.start,user):await all(e,'SELECT * FROM paid_days WHERE start_day<=? AND end_day>=?',p.end,p.start);const metadata=await all(e,"SELECT key,value FROM settings WHERE key>='paid-repeat:' AND key<'paid-repeat;'");return expandPaidDays(rows,metadata,p,user)}
 function dayException(user,day,exceptions,policies,h=toHebrew(day)){
  user=profileForDay(user,day);
  const policy=policyFor(policies,day);
@@ -132,7 +146,7 @@ function payment(user,rows,p,rates,policies,today){
  const policy=policyFor(policies,p.start),divisor=policy.divisor;
  const rate=rates.find(r=>r.user_id===user.id&&r.effective_day<=p.start);
  const absent=rows.filter(r=>r.status==='Sin registro'&&(!r.incident||r.incident.status==='Rechazada')).length;
- const units=user.start_day>p.end?0:user.start_day<=p.start?divisor:p.days.filter(day=>day>=user.start_day).length;
+ const whole=user.start_day<=p.start&&(!user.end_day||user.end_day>=p.end),units=whole?divisor:p.days.filter(day=>day>=user.start_day&&(!user.end_day||day<=user.end_day)).length;
  const base=rate?.amount_cents??null,coveredDays=Math.min(divisor,units),proportional=base===null?null:Math.round(base*coveredDays/divisor),discount=base===null?null:Math.min(proportional,Math.round(base*absent/divisor));
  const result={baseCents:base,coveredDays,partial:coveredDays!==divisor,proportionalCents:proportional,dailyCents:base===null?null:Math.round(base/divisor),discountCents:discount,netCents:base===null?null:proportional-discount};
  const trackingIncomplete=rows.some(r=>r.status==='Sin historial');
@@ -163,38 +177,47 @@ async function consumeChallenge(e,u,id,kind,user=null,session=null){
  if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))return null;
  return one(e,'DELETE FROM passkey_challenges WHERE id=? AND kind=? AND origin=? AND expires>? AND user_id IS ? AND session_id IS ? RETURNING challenge',id,kind,u.origin,Date.now(),user,session)
 }
+// Institutions share the portal domain, so the administrator's credential needs its own handle in each one.
+const passkeyHandle=(e,u)=>u.role==='admin'?'admin:'+hmac(e.CODE_SECRET,'passkey-user').slice(0,40):u.id;
 async function createSession(e,a){const t=random(),now=Date.now(),age=a.role==='admin'?14400:604800;
  await e.DB.batch([q(e,'DELETE FROM sessions WHERE expires<=?',now),q(e,'INSERT INTO sessions VALUES(?,?,?,?,?)',await sha(t),a.id,now+age*1000,now,await version(e,a.role))]);
  return json({user:person(a)},200,{'set-cookie':cookie(t,age)})
 }
 async function awardData(e,p,uid){
  const frozen=await closure(e,p);if(frozen)return new Map(frozen.data.filter(x=>!uid||x.user.id===uid).map(x=>[x.user.id,x.rows]));
- const users=uid?await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history FROM staff WHERE role='employee' AND id=?",uid):await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history FROM staff WHERE role='employee'");
+ const users=uid?await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history,(SELECT value FROM settings WHERE key='staff-end:'||staff.id) end_day FROM staff WHERE role='employee' AND id=?",uid):await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history,(SELECT value FROM settings WHERE key='staff-end:'||staff.id) end_day FROM staff WHERE role='employee'");
  const recs=uid?await all(e,'SELECT * FROM attendance WHERE user_id=? AND day BETWEEN ? AND ?',uid,p.start,p.end):await all(e,'SELECT * FROM attendance WHERE day BETWEEN ? AND ?',p.start,p.end);
  if(!await verifiedRows(e,recs,await reportEvents(e,p,uid)))throw Error('Integridad de registros no comprobada');
  const failures=uid?await all(e,'SELECT * FROM verification_failures WHERE user_id=? AND day BETWEEN ? AND ?',uid,p.start,p.end):await all(e,'SELECT * FROM verification_failures WHERE day BETWEEN ? AND ?',p.start,p.end),policies=await policiesFor(e),exceptions=await exceptionsFor(e,p,uid),schedules=await schedulesFor(e,uid),incidents=await incidentFor(e,p,uid),today=local().day;
  return new Map(users.map(user=>[user.id,annotatedRows(user,recs.filter(x=>x.user_id===user.id),failures.filter(x=>x.user_id===user.id),p,today,exceptions,policies,schedules,incidents)]));
 }
 
+// An unverified attempt never costs pay, but the employee owes an explanation before the next arrival.
+async function unjustifiedDay(e,a,today,policies){
+ const from=civil(Math.floor(Date.parse(today+'T12:00:00Z')/86400000)-7),rows=await all(e,'SELECT day FROM verification_failures f WHERE user_id=? AND day>=? AND day<? AND NOT EXISTS(SELECT 1 FROM attendance WHERE user_id=f.user_id AND day=f.day) AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=f.user_id AND day=f.day) AND NOT EXISTS(SELECT 1 FROM period_closures WHERE f.day BETWEEN start_day AND end_day) ORDER BY day',a.id,from,today);
+ if(!rows.length)return null;const exceptions=await exceptionsFor(e,{start:from,end:today},a.id);policies??=await policiesFor(e);
+ return rows.find(x=>x.day>=a.start_day&&x.day>=a.tracking_start&&!dayException(a,x.day,exceptions,policies))?.day||null;
+}
 async function api(r,e,ctx){
  const u=new URL(r.url),p=u.pathname,m=r.method;
  if(!['GET','POST'].includes(m))return fail('Método no autorizado',405);
  if(m!=='GET'&&r.headers.get('origin')!==u.origin)return fail('Origen no autorizado',403);
  if(!e.CODE_SECRET||e.CODE_SECRET.length<32)return fail('Configuración del servidor pendiente',503);
  if(p==='/api/sikum'||p.startsWith('/api/sikum/')){if(!currentInstitution().modules.pras)return fail('Pras no está habilitado en esta institución.',403);const account=await current(e,r);if(!account)return fail('Inicia sesión',401);const a=await scopedSeder(e,account,u.searchParams.get('seder'));if(!a)return fail('Seder no disponible',403);const parsed=m==='POST'?await bodyJSON(r,p==='/api/sikum/submit'?5700000:4096):{data:null};if(parsed.error)return parsed.error;return handlePras(r,e,a,parsed.data,{day:local().day,json,fail,security:SECURITY,throttle,ctx,getAwardData:awardData})}
- const parsed=m==='POST'?await bodyJSON(r,['/api/branding','/api/onboarding'].includes(p)?1100000:p.startsWith('/api/passkey/')?32000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
+ const parsed=m==='POST'?await bodyJSON(r,['/api/branding','/api/onboarding'].includes(p)?1100000:p.startsWith('/api/passkey/')?32000:['/api/schedules','/api/custom-notices','/api/seders'].includes(p)?20000:4096):{data:null};if(parsed.error)return parsed.error;const b=parsed.data;
+ if(p==='/api/version'&&m==='GET')return json({version:e.APP_VERSION||'local'});
  if(p==='/api/enrollment-status'&&m==='GET')return json({available:(await setting(e,'onboarding'))==='{"pending":true}'&&!(await one(e,'SELECT 1 FROM staff LIMIT 1'))});
  if(p==='/api/branding'&&m==='GET')return json(await branding(e));
  if(p==='/api/setup-info'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
-  if(!await throttle(e,'setup-ip:'+ip(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  if(!await throttle(e,'setup-ip:'+visitor(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('Frase de activación incorrecta',403);
   if(!decode32(e.ADMIN_TOTP_SECRET))return fail('Autenticador pendiente de configurar',503);
   return json({key:e.ADMIN_TOTP_SECRET,account:(await branding(e)).name+':admin'});
  }
  if(p==='/api/activate'&&m==='POST'){
   if((await one(e,'SELECT COUNT(*) n FROM staff')).n)return fail('Ya configurado',409);
-  if(!await throttle(e,'activate-ip:'+ip(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
+  if(!await throttle(e,'activate-ip:'+visitor(r),5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('No autorizado',403);
   const now=Math.floor(Date.now()/30000),code=String(b.code||'');
   if(!/^\d{6}$/.test(code)||!await Promise.all([-1,0,1].map(n=>totp(e.ADMIN_TOTP_SECRET,now+n))).then(codes=>codes.some(x=>equal(x,code))))return fail('Código del autenticador incorrecto',403);
@@ -215,7 +238,7 @@ async function api(r,e,ctx){
  }
  if(p.startsWith('/api/passkey/')&&!currentInstitution().modules.biometrics)return fail('El acceso biométrico está desactivado.',403);
  if(p.startsWith('/api/passkey/login-')&&m==='POST'){
-  if(!await throttle(e,'passkey-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+ip(r)),40,300))return fail('Intenta más tarde',429);
+  if(!await throttle(e,'passkey-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r)),40,300))return fail('Intenta más tarde',429);
   if(p.endsWith('options'))return json(await makeChallenge(e,u,'login',await generateAuthenticationOptions({rpID:u.hostname,userVerification:'required',timeout:90000})));
   if(p.endsWith('verify')){
    const ch=await consumeChallenge(e,u,b.id,'login');if(!ch)return fail('Verificación vencida',401);
@@ -223,7 +246,7 @@ async function api(r,e,ctx){
    if(!response||typeof response.id!=='string'||response.id.length>2048)return fail('Credencial inválida',401);
    const key=await one(e,'SELECT * FROM passkeys WHERE id=?',response.id);
    const user=key?await one(e,"SELECT * FROM staff WHERE id=? AND active=1 AND role IN ('employee','admin')",key.user_id):null;
-   if(!user||response.response?.userHandle!==b64url(enc.encode(user.id)))return fail('Credencial no reconocida',401);
+   if(!user||![passkeyHandle(e,user),user.id].some(x=>response.response?.userHandle===b64url(enc.encode(x))))return fail('Credencial no reconocida',401);
    let checked;try{checked=await verifyAuthenticationResponse({response,expectedChallenge:ch.challenge,expectedOrigin:u.origin,expectedRPID:u.hostname,requireUserVerification:true,credential:{id:key.id,publicKey:from64(key.public_key),counter:key.counter}})}catch{return fail('No se pudo validar la credencial',401)}
    if(!checked.verified||!checked.authenticationInfo.userVerified)return fail('No se pudo validar la credencial',401);
    const updated=await one(e,'UPDATE passkeys SET counter=? WHERE id=? AND counter=? RETURNING id',checked.authenticationInfo.newCounter,key.id,key.counter);
@@ -232,23 +255,23 @@ async function api(r,e,ctx){
   }
  }
  if(p==='/api/recover-admin'&&m==='POST'){
-  const ipKey=await hmac(e.CODE_SECRET,'recover-ip:'+ip(r));
+  const ipKey=await hmac(e.CODE_SECRET,'recover-ip:'+visitor(r));
   if(!await throttle(e,'recover:'+ipKey,5,300))return fail('Demasiados intentos. Espera cinco minutos.',429);
   if(!activationMatches(b.secret,e.SETUP_SECRET))return fail('La frase privada de activación no es correcta.',403,'secret');
   if(typeof b.password!=='string'||b.password.length<8||b.password.length>128)return fail('Escribe una contraseña de 8 a 128 caracteres.',400,'password');
   const admin=await one(e,"SELECT * FROM staff WHERE username='admin' AND role='admin' AND active=1");
   if(!admin)return fail('No hay un administrador activo que recuperar.',409);
   if(!await verifyAdminCode(e,b.code))return fail('Código del autenticador incorrecto, vencido o ya usado. Espera el siguiente código.',403,'code');
-  const hash=await password(e,b.password),accountKey='login-account:'+await hmac(e.CODE_SECRET,'rate-user:admin'),loginIpKey='login-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+ip(r));
-  await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=?',admin.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con frase privada y autenticador')]);
+  const hash=await password(e,b.password),accountKey='login-account:'+await hmac(e.CODE_SECRET,'rate-user:admin|'+visitor(r)),loginIpKey='login-ip:'+await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r));await ensureNotifications(e);
+  await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',admin.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,admin.id),q(e,'DELETE FROM sessions WHERE user_id=?',admin.id),q(e,'DELETE FROM passkeys WHERE user_id=?',admin.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',admin.id),q(e,'DELETE FROM attempts WHERE key IN (?,?)',accountKey,loginIpKey),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),admin.id,new Date().toISOString(),'Recuperación de acceso',admin.id,'Contraseña restablecida con frase privada y autenticador')]);
   return createSession(e,{...admin,password:hash});
  }
  if(p==='/api/login'&&m==='POST'){
   const name=typeof b.username==='string'?b.username.trim().replace(/ +/g,' ').toLowerCase():'',pass=b.password;
   if(!/^[a-z0-9._ -]{3,40}$/.test(name)||typeof pass!=='string'||pass.length>128)return fail('Usuario o contraseña incorrectos',401);
   // Store only a keyed fingerprint of the connecting network for abuse throttling.
-  const ipKey=await hmac(e.CODE_SECRET,'rate-ip:'+ip(r));
-  if(!await throttle(e,'login-ip:'+ipKey,35,300)||!await throttle(e,'login-account:'+await hmac(e.CODE_SECRET,'rate-user:'+name),8,300))return fail('Intenta más tarde',429);
+  const ipKey=await hmac(e.CODE_SECRET,'rate-ip:'+visitor(r));
+  if(!await throttle(e,'login-ip:'+ipKey,35,300)||!await throttle(e,'login-account:'+await hmac(e.CODE_SECRET,'rate-user:'+name+'|'+visitor(r)),8,300)||!await throttle(e,'login-global:'+await hmac(e.CODE_SECRET,'rate-user:'+name),100,300))return fail('Intenta más tarde',429);
   const a=await one(e,'SELECT * FROM staff WHERE username=? AND active=1',name);
   const dummy='0'.repeat(64)+':'+'0'.repeat(64);
   const good=await verify(e,pass,a?.password||dummy);
@@ -278,7 +301,7 @@ async function api(r,e,ctx){
  }
  if(p==='/api/custom-notices')return customNoticeAPI(r,e,a,b,{json,fail});
  if(!currentInstitution().modules.payments&&['/api/pay-rate','/api/close-payments'].includes(p))return fail('El módulo de pagos está desactivado.',403);
- if(p==='/api/logout'&&m==='POST'){const t=sessionToken(r);await run(e,'DELETE FROM sessions WHERE id=?',await sha(t));return json({ok:true},200,{'set-cookie':cookie('',0)})}
+ if(p==='/api/logout'&&m==='POST'){const t=sessionToken(r),endpoint=typeof b.endpoint==='string'&&b.endpoint.length<2048?b.endpoint:'';if(endpoint)await ensureNotifications(e);await e.DB.batch([q(e,'DELETE FROM sessions WHERE id=?',await sha(t)),...(endpoint?[q(e,'DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?',endpoint,a.id)]:[])]);return json({ok:true},200,{'set-cookie':cookie('',0)})}
  if(p.startsWith('/api/passkey/')&&['employee','admin'].includes(a.role)){
   if(p.endsWith('/status')&&m==='GET')return json({registered:!!await one(e,'SELECT 1 FROM passkeys WHERE user_id=?',a.id)});
   if(m!=='POST')return fail('Método no autorizado',405);
@@ -288,7 +311,7 @@ async function api(r,e,ctx){
    if(typeof b.password!=='string'||b.password.length>128||!await verify(e,b.password,a.password))return fail('Contraseña incorrecta',401);
    const existing=await all(e,'SELECT id FROM passkeys WHERE user_id=?',a.id);
    if(existing.length>=5)return fail('Máximo de cinco credenciales',409);
-   const options=await generateRegistrationOptions({rpName:(await branding(e)).name,rpID:u.hostname,userName:a.username,userDisplayName:a.name,userID:enc.encode(a.id),attestationType:'none',authenticatorSelection:{residentKey:'required',userVerification:'required'},supportedAlgorithmIDs:[-7],excludeCredentials:existing.map(x=>({id:x.id}))});
+   const options=await generateRegistrationOptions({rpName:(await branding(e)).name,rpID:u.hostname,userName:a.role==='admin'?'admin · '+(await branding(e)).name:a.username,userDisplayName:a.name,userID:enc.encode(passkeyHandle(e,a)),attestationType:'none',authenticatorSelection:{residentKey:'required',userVerification:'required'},supportedAlgorithmIDs:[-7],excludeCredentials:existing.map(x=>({id:x.id}))});
    return json(await makeChallenge(e,u,'register',options,a.id,sid));
   }
   if(p.endsWith('register-verify')){
@@ -308,8 +331,8 @@ async function api(r,e,ctx){
   if(typeof b.next!=='string'||b.next.length<8||b.next.length>128)return fail('La nueva contraseña debe tener entre 8 y 128 caracteres.',400,'next');
   if(!await throttle(e,'change:'+a.id,5,300))return fail('Demasiados intentos. Espera unos minutos antes de volver a intentarlo.',429);
   if(typeof b.current!=='string'||b.current.length>128||!await verify(e,b.current,a.password))return fail('La contraseña actual no es correcta.',400,'current');
-  const hash=await password(e,b.next);
-  await e.DB.batch([q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
+  const hash=await password(e,b.next);await ensureNotifications(e);
+  await e.DB.batch([q(e,'DELETE FROM push_subscriptions WHERE user_id=?',a.id),q(e,'UPDATE staff SET password=? WHERE id=?',hash,a.id),q(e,'DELETE FROM sessions WHERE user_id=?',a.id),q(e,'DELETE FROM passkeys WHERE user_id=?',a.id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',a.id)]);return json({ok:true},200,{'set-cookie':cookie('',0)});
  }
 
  if(p==='/api/notification-preferences'&&m==='GET')return json({preferences:await notificationPreferences(e,a.id),publicKey:e.VAPID_PUBLIC_KEY||''});
@@ -324,7 +347,8 @@ async function api(r,e,ctx){
   return json({notices,publicKey:e.VAPID_PUBLIC_KEY||''});
  }
  if(p==='/api/notifications/read'&&m==='POST'){
-  await ensureNotifications(e);const values=Array.isArray(b.ids)?b.ids:[b.id];
+  await ensureNotifications(e);if(b.all===true){await run(e,'UPDATE notice_recipients SET read_at=? WHERE user_id=? AND read_at IS NULL',new Date().toISOString(),a.id);return json({ok:true})}
+  const values=Array.isArray(b.ids)?b.ids:[b.id];
   if(!values.length||values.length>50||values.some(id=>typeof id!=='string'||!id||id.length>200))return fail('Avisos no válidos.');
   const ids=[...new Set(values)];await run(e,'UPDATE notice_recipients SET read_at=? WHERE user_id=? AND notice_id IN ('+ids.map(()=>'?').join(',')+')',new Date().toISOString(),a.id,...ids);return json({ok:true});
  }
@@ -350,7 +374,7 @@ async function api(r,e,ctx){
   const key='push-test:'+a.id,previous=await one(e,'SELECT value FROM settings WHERE key=?',key);
   if(previous&&Date.now()-Number(previous.value)<15000)return fail('Espera unos segundos antes de repetir la prueba.',429);
   await run(e,'INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',key,String(Date.now()));
-  const id=random(),result=await sendDevicePush(e,JSON.parse(saved.subscription),{id,test:true,title:'Prueba de notificaciones',body:'Kolel Melajim: este teléfono recibió la prueba.',user:a.id,category:'test'});
+  const id=random(),result=await sendDevicePush(e,JSON.parse(saved.subscription),{id,test:true,title:'Prueba de notificaciones',body:'Este teléfono recibió la prueba.',user:a.id,category:'test'});
   if(result.code==='expired')await run(e,'DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?',endpoint,a.id);
   return json({...result,id});
  }
@@ -387,7 +411,7 @@ async function api(r,e,ctx){
   const rates=a.role==='employee'?await all(e,'SELECT * FROM pay_rates WHERE user_id=? ORDER BY effective_day DESC',a.id):[];
   const awardPolicy=a.role==='employee'?sederPras(await sederDirectory(e),a.id,await prasPolicy(e,p.id),p.start):await prasPolicy(e,p.id);
   const myPras=a.role==='employee'&&!frozen&&currentInstitution().modules.pras?(await sikumRows(e,p.id,a.id))[0]:null;
-  return json({accountId:account.id,sedarim:a.role==='employee'?await availableSeders(e,account):[],institutionName:(await branding(e)).name,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
+  return json({accountId:account.id,sedarim:a.role==='employee'?await availableSeders(e,account,now.day):[],institutionName:(await branding(e)).name,pendingUnverified:a.role==='employee'?await unjustifiedDay(e,a,now.day,policies):null,onboardingRequired:a.role==='admin'&&(await setting(e,'onboarding'))==='{"pending":true}',pendingLateReason:a.role==='employee'&&!!await one(e,"SELECT 1 FROM attendance WHERE user_id=? AND day=? AND status='Retardo' AND NOT EXISTS(SELECT 1 FROM incidents WHERE user_id=? AND day=?)",a.id,now.day,a.id,now.day),user:person(a),todaySchedule:{entry:workSchedule(a,now.day,schedules).entry,grace:workSchedule(a,now.day,schedules).grace},closedAt:frozen?.closedAt??null,today:now.day,todayHebrew:currentInstitution().calendar==='hebrew'?toHebrew(now.day).label:'',institution:currentInstitution(),period:periodInfo(p),periods:periodOptions(now.day),rows,summary:summary(rows),payment:a.role==='employee'?(frozen?frozenUser?.payment??null:sikumPayment(payment(a,rows,p,rates,policies,now.day),myPras,awardPolicy,rows,p,now.day)):null,todayEx,network:await network(e,r),configured:(await authorizedNetworks(e)).length>0,geofenceConfigured:!!await geofence(e),todayFailure:await one(e,'SELECT * FROM verification_failures WHERE user_id=? AND day=?',a.id,now.day),todayRecord:await one(e,'SELECT day,at,proof,status FROM attendance WHERE user_id=? AND day=?',a.id,now.day)});
  }
  if((p==='/api/checkin'||p==='/api/location-check')&&m==='POST'){
   if(a.role!=='employee')return fail('Solo empleados',403);
@@ -395,13 +419,14 @@ async function api(r,e,ctx){
   const now=local();
   if(now.day<a.start_day||now.day<a.tracking_start||dayException(a,now.day,await exceptionsFor(e,{start:now.day,end:now.day},a.id),await policiesFor(e)))return fail('Día no laborable: no es necesario registrar llegada',409);
   if(await one(e,'SELECT 1 FROM attendance WHERE user_id=? AND day=?',a.id,now.day))return fail('Ya existe un registro de hoy',409);
+  const owed=p==='/api/checkin'?await unjustifiedDay(e,a,now.day):null;if(owed)return json({reason_required:true,unverified_day:owed,error:'Antes de registrar tu llegada, escribe el justificativo del día '+owed.split('-').reverse().join('/')+'. Abre la app para completarlo.'},428);
   const status=classify(workSchedule(a,now.day,await schedulesFor(e,a.id)),now.time),lateReason=typeof b.reason==='string'?b.reason.trim():'';
   if(lateReason.length>400)return fail('El motivo debe tener hasta 400 caracteres.',400,'reason');
   if(status==='Retardo'&&currentInstitution().lateReason&&!lateReason)return json({reason_required:true,day:now.day,error:'Es obligatorio escribir el motivo de demora. Abre la app para completar tu registro.'},428);
   let proof='Conexión autorizada';
   const networkOk=await network(e,r),verificationMode=currentInstitution().attendanceMode;
   if(verificationMode==='network'&&!networkOk){await recordFailure(e,a.id,now,'Red no reconocida');return fail('Conéctate a una red institucional autorizada.',403)}
-  if(verificationMode==='both'&&!networkOk)return fail('Se necesitan red institucional y ubicación. Conéctate a la red autorizada.',403);
+  if(verificationMode==='both'&&!networkOk){await recordFailure(e,a.id,now,'Red no reconocida');return fail('Se necesitan red institucional y ubicación. Conéctate a la red autorizada.',403)}
   if(verificationMode==='location'||verificationMode==='both'||!networkOk){
    const fence=await geofence(e);
    if(!fence){await recordFailure(e,a.id,now,'Red no reconocida y perímetro sin configurar');return fail('No se reconoció la red y falta configurar la ubicación institucional.',403)}
@@ -422,7 +447,7 @@ async function api(r,e,ctx){
     if(meters-b.accuracy>fence.radius)reason='Fuera del perímetro';
     else if(b.accuracy>50||meters+b.accuracy>fence.radius)reason='Ubicación imprecisa';
    }
-   if(reason){await recordFailure(e,a.id,now,reason);return fail(reason+'. No se registró asistencia. Puedes volver a intentarlo.',403)}
+   if(reason){await recordFailure(e,a.id,now,reason);return fail(reason+(reason==='Ubicación imprecisa'?' (margen de '+Math.round(b.accuracy)+' m). Activa «Ubicación exacta» o «Precisión de ubicación» en tu teléfono y acércate a la entrada':'')+'. No se registró asistencia. Puedes volver a intentarlo.',403)}
    proof='Ubicación puntual';
   }
   const latePeriod=activePeriod(now.day),lateNotice=status==='Retardo'&&lateReason?await noticeStatements(e,a.id,'Onasim pendiente',a.name+' · '+now.day.split('-').reverse().join('/')+'\n'+lateReason+'\nMotivo de demora pendiente de revisión.',null,'admin','incidents'):null;
@@ -440,6 +465,11 @@ async function api(r,e,ctx){
   if(dayException(a,day,await exceptionsFor(e,{start:day,end:day},a.id),await policiesFor(e)))return fail('Día no laborable',409);
   const record=await one(e,'SELECT * FROM attendance WHERE user_id=? AND day=?',a.id,day);if(record?.status==='Puntual')return fail('Llegada puntual ya acreditada',409);
   if(await one(e,'SELECT 1 FROM incidents WHERE user_id=? AND day=?',a.id,day))return fail('Ya existe un Onasim para ese día',409);
+  if(!record&&day<today&&await one(e,'SELECT 1 FROM verification_failures WHERE user_id=? AND day=?',a.id,day)){
+   // Unverified days carry no deduction, so the explanation is filed without asking the administrator to decide.
+   const at=new Date().toISOString();try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,at,'Aceptada',at,'Justificativo recibido. Sin descuento.',period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,at,'Justificativo de intento no verificado',a.id,day)])}catch{return fail('No se pudo guardar; vuelve a consultar',409)}
+   return json({ok:true,automatic:true});
+  }
   const n=await noticeStatements(e,a.id,'Onasim pendiente',a.name+' · '+day.split('-').reverse().join('/')+'\n'+reason+'\nPendiente de revisión. No se descuenta mientras está pendiente.',null,'admin','incidents');
   try{await e.DB.batch([q(e,'INSERT INTO incidents VALUES(?,?,?,?,?,?,?,?)',a.id,day,reason,new Date().toISOString(),'Pendiente',null,null,period.id),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Onasim presentado',a.id,day),...n.statements])}catch{return fail('No se pudo registrar; verifica el periodo y vuelve a consultar',409)}
   if(ctx?.waitUntil)ctx.waitUntil(deliverNotice(e,n.id));
@@ -457,14 +487,14 @@ async function api(r,e,ctx){
   return json({name,logo,icon_png:b.icon_png??previous.icon_png??'',icon_small:b.icon_small??previous.icon_small??'',institution:currentInstitution()});
  }
  if(p==='/api/network'&&m==='GET'){
-  const hash=ip(r)?await hmac(e.CODE_SECRET,'network:'+ip(r)):'';
+  const hash=ip(r)?await hmac(e.CODE_SECRET,'network:'+visitor(r)):'';
   return json({networks:(await authorizedNetworks(e)).map(x=>({id:x.id,name:x.name,current:equal(hash,x.hash)}))});
  }
  if(p==='/api/network'&&m==='POST'){
   if(!ip(r))return fail('No se pudo identificar la conexión');
   const name=String(b.name||'Conexión institucional').trim();
   if(!name||name.length>60)return fail('Usa un nombre de hasta 60 caracteres');
-  const hash=await hmac(e.CODE_SECRET,'network:'+ip(r)),nets=await authorizedNetworks(e);
+  const hash=await hmac(e.CODE_SECRET,'network:'+visitor(r)),nets=await authorizedNetworks(e);
   if(nets.some(x=>equal(hash,x.hash)))return json({ok:true,existing:true});
   if(nets.length>=10)return fail('Puedes autorizar hasta diez conexiones',409);
   await run(e,"INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO NOTHING",'network:'+hash,JSON.stringify({name,hash}));
@@ -512,7 +542,8 @@ async function api(r,e,ctx){
   if(replace){const before=civil(Math.floor(Date.parse(effective+'T12:00:00Z')/86400000)-1);statements.push(q(e,'DELETE FROM schedules WHERE user_id=? AND start_day>=?',id,effective),q(e,'UPDATE schedules SET end_day=? WHERE user_id=? AND start_day<? AND (end_day IS NULL OR end_day>=?)',before,id,effective,effective))}
   if(hasSalary)statements.push(q(e,'INSERT INTO pay_rates VALUES(?,?,?) ON CONFLICT(user_id,effective_day) DO UPDATE SET amount_cents=excluded.amount_cents',id,period.start,b.amount_cents));
   if(changePassword||username!==target.username)statements.push(q(e,'DELETE FROM sessions WHERE user_id=?',id),q(e,'DELETE FROM passkey_challenges WHERE user_id=?',id));
-  if(changePassword)statements.push(q(e,'DELETE FROM passkeys WHERE user_id=?',id));
+  if(changePassword){await ensureNotifications(e);statements.push(q(e,'DELETE FROM passkeys WHERE user_id=?',id),q(e,'DELETE FROM push_subscriptions WHERE user_id=?',id))}
+  if(name!==target.name){const {groups,links}=await sederDirectory(e);for(const l of links)if(l.account===id&&l.profile!==id)statements.push(q(e,'UPDATE staff SET name=? WHERE id=?',name+' · '+(groups.find(g=>g.id===l.group)?.name||'Seder'),l.profile))}
   statements.push(q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Editar empleado',id,JSON.stringify({name,username,start,entry,grace,weekdays,effective,salaryPeriod:period?.id,passwordChanged:changePassword,replaceSchedules:replace})));
   await e.DB.batch(statements);return json({ok:true});
  }
@@ -545,11 +576,19 @@ async function api(r,e,ctx){
  }
  if(p==='/api/schedules'&&m==='POST'){
   const ids=Array.isArray(b.ids)?b.ids:[String(b.id||'')],days=Array.isArray(b.weekdays)?b.weekdays.map(Number):[Number(b.weekday)],start=b.start_day,end=b.end_day||null,grace=Number(b.grace),entry=b.entry;
-  if(!ids.length||ids.length>10||ids.some(x=>typeof x!=='string'||!x)||new Set(ids).size!==ids.length||!days.length||days.length>7||new Set(days).size!==days.length||days.some(d=>!Number.isInteger(d)||d<0||d>6)||!validCivil(start)||start<=local().day||(end&&(!validCivil(end)||end<start))||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120)return fail('Selecciona empleados, días laborables y fechas desde mañana válidos');
-  const targets=await all(e,"SELECT * FROM staff WHERE role='employee' AND id IN ("+ids.map(()=>'?').join(',')+")",...ids);
-  if(targets.length!==ids.length||targets.some(t=>days.some(d=>!t.weekdays.split(',').includes(String(d)))))return fail('Los días seleccionados deben ser laborables para todos los empleados elegidos');
-  const statements=targets.flatMap(t=>[q(e,'INSERT INTO schedules VALUES '+days.map(()=>'(?,?,?,?,?,?,?)').join(',')+' ON CONFLICT(user_id,weekday,start_day) DO UPDATE SET end_day=excluded.end_day,entry=excluded.entry,grace=excluded.grace',...days.flatMap(wd=>[random(),t.id,wd,start,end,entry,grace])),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Configurar horario',t.id,JSON.stringify({days,start,end,entry,grace}))]);
+  if(!ids.length||ids.length>200||ids.some(x=>typeof x!=='string'||!x)||new Set(ids).size!==ids.length||!days.length||days.length>7||new Set(days).size!==days.length||days.some(d=>!Number.isInteger(d)||d<0||d>6)||!validCivil(start)||start<=local().day||(end&&(!validCivil(end)||end<start))||!/^([01]\d|2[0-3]):[0-5]\d$/.test(entry)||!Number.isInteger(grace)||grace<0||grace>120)return fail('Selecciona empleados, días laborables y fechas desde mañana válidos');
+  const targets=await all(e,"SELECT * FROM staff WHERE role='employee' AND id IN (SELECT value FROM json_each(?))",JSON.stringify(ids)),works=(t,d)=>t.weekdays.split(',').includes(String(d));
+  if(targets.length!==ids.length)return fail('Uno de los empleados ya no está disponible. Actualiza la lista.');
+  const idle=targets.filter(t=>!days.some(d=>works(t,d)));if(idle.length||targets.length===1&&days.some(d=>!works(targets[0],d)))return fail('Los días seleccionados no son laborables para: '+(idle.length?idle:targets).map(t=>t.name).join(', ')+'.');
+  // One statement for the whole group; people only receive the days they normally work.
+  const at=new Date().toISOString(),entries=targets.flatMap(t=>days.filter(d=>works(t,d)).map(d=>[random(),t.id,d]));
+  const statements=[q(e,"INSERT INTO schedules SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]'),?,?,?,? FROM json_each(?) WHERE true ON CONFLICT(user_id,weekday,start_day) DO UPDATE SET end_day=excluded.end_day,entry=excluded.entry,grace=excluded.grace",start,end,entry,grace,JSON.stringify(entries)),q(e,"INSERT INTO audit SELECT json_extract(value,'$[0]'),?,?,'Configurar horario',json_extract(value,'$[1]'),? FROM json_each(?)",a.id,at,JSON.stringify({days,start,end,entry,grace}),JSON.stringify(targets.map(t=>[random(),t.id])))];
   await e.DB.batch(statements);return json({ok:true,employees:targets.length});
+ }
+ if(p==='/api/incidents/accept-all'&&m==='POST'){
+  const period=anyPeriod(String(b.period||''));if(!period||await closure(e,period))return fail('Mes inválido o cerrado',409);const at=new Date().toISOString();
+  const {results}=await q(e,"UPDATE incidents SET status='Aceptada',review_at=?,review_note='' WHERE period=? AND status='Pendiente' RETURNING user_id,day",at,period.id).all();
+  if(results.length)await audit(e,a.id,'Aceptar todos los Onasim',period.id,JSON.stringify(results));return json({ok:true,count:results.length});
  }
  if(p==='/api/incidents/review'&&m==='POST'){
   const day=b.day,uid=b.id,decision=b.status,note=typeof b.note==='string'?b.note.trim():'';
@@ -562,7 +601,9 @@ async function api(r,e,ctx){
   const target=await one(e,"SELECT id,start_day FROM staff WHERE id=? AND role='employee'",String(b.id||''));
   const now=local().day,current=activePeriod(now);
   const effective=anyPeriod(String(b.period||''));
-  if(!target||!effective||effective.start<current.start||!Number.isSafeInteger(b.amount_cents)||b.amount_cents<0||b.amount_cents>100000000)return fail('Monto o periodo inválido; los periodos anteriores no se modifican');
+  if(!target||!effective||!Number.isSafeInteger(b.amount_cents)||b.amount_cents<0||b.amount_cents>100000000)return fail('Monto o periodo inválido');
+  // A finished month stays editable only to fill in a salary that was never assigned; otherwise it could never be closed.
+  if(effective.start<current.start&&(await closure(e,effective)||await one(e,'SELECT 1 FROM pay_rates WHERE user_id=? AND effective_day<=?',target.id,effective.start)))return fail('Monto o periodo inválido; los periodos anteriores no se modifican');
   await e.DB.batch([q(e,"INSERT INTO pay_rates VALUES(?,?,?) ON CONFLICT(user_id,effective_day) DO UPDATE SET amount_cents=excluded.amount_cents",target.id,effective.start,b.amount_cents),q(e,'INSERT INTO audit VALUES(?,?,?,?,?,?)',random(),a.id,new Date().toISOString(),'Configurar monto',target.id,JSON.stringify({effective:effective.start,cents:b.amount_cents}))]);return json({ok:true});
  }
  if(p==='/api/pay-rate'&&m==='GET'){
@@ -571,7 +612,7 @@ async function api(r,e,ctx){
   return json({rates,period:periodInfo(cur),next:periodInfo(nextPeriod(cur))});
  }
  if(p==='/api/paid-days'&&m==='GET'){
-  const rows=await all(e,'SELECT paid_days.*,staff.name AS employee FROM paid_days LEFT JOIN staff ON staff.id=paid_days.user_id ORDER BY start_day DESC LIMIT 200'),metadata=await all(e,"SELECT key,value FROM settings WHERE key LIKE 'paid-repeat:%'"),staff=await all(e,"SELECT id,name FROM staff WHERE role='employee'");
+  const rows=await all(e,'SELECT paid_days.*,staff.name AS employee FROM paid_days LEFT JOIN staff ON staff.id=paid_days.user_id ORDER BY start_day DESC LIMIT 200'),metadata=await all(e,"SELECT key,value FROM settings WHERE key>='paid-repeat:' AND key<'paid-repeat;'"),staff=await all(e,"SELECT id,name FROM staff WHERE role='employee'");
   const meta=new Map(metadata.map(r=>[r.key.slice('paid-repeat:'.length),JSON.parse(r.value)])),now=local().day,future=expandPaidDays([],metadata,{start:now,end:civil(Math.floor(Date.parse(now+'T12:00:00Z')/86400000)+800)}).filter(r=>r.start_day>=now).sort((a,b)=>a.start_day.localeCompare(b.start_day));
   return json({days:rows.flatMap(r=>{const v=meta.get(r.id)?.versions.at(-1);if(v&&!v.active)return [];const data=v?.data||{...r,repeat:'once'};return [{...r,...data,employee:staff.find(u=>u.id===data.user_id)?.name||null,repeat:data.repeat||'once',next_start:future.find(x=>x.id===r.id)?.start_day,next_end:future.find(x=>x.id===r.id)?.end_day}]})});
  }
@@ -635,49 +676,52 @@ async function api(r,e,ctx){
   const groupFilter=u.searchParams.get('group');if(groupFilter&&groupFilter!=='all')data=data.filter(x=>(x.user.seder||'')===(groupFilter==='principal'?'':groupFilter));
   if(p==='/api/report-pdf'){
    const brand=frozen?.brandName||(await branding(e)).name;
-   return new Response(pdfReport(data,period,brand,frozen?.closedAt),{headers:{...SECURITY,'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="Kolel-Melajim-'+period.id+'.pdf"','Cache-Control':'no-store'}});
+   return new Response(pdfReport(data,period,brand,frozen?.closedAt),{headers:{...SECURITY,'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="reporte-'+period.id+'.pdf"','Cache-Control':'no-store'}});
   }
   if(p==='/api/report')return json({month:period.id,period:periodInfo(period),today:now.day,closedAt:frozen?.closedAt??null,data});
   const brandName=frozen?.brandName||(await branding(e)).name,header=[['Institución',brandName],['Periodo',period.label],['Fechas civiles',period.start+' a '+period.end]];
   const sheets=[{name:'Resumen',rows:[...header,['Empleado','Puntual','Retardo','Sin registro','No verificado','Puntualidad (%)','Días no laborables pagados','Sin historial'],...data.map(d=>[d.user.name,d.summary.punctual,d.summary.late,d.summary.absent,d.summary.unverified,d.summary.percent??'',d.summary.paid,d.summary.unknown])]},{name:'Detalle',rows:[...header,['Empleado','Fecha','Horario','Llegada verificada','Estado','Verificación','Hora intento no verificado','Fecha hebrea','Onasim'],...data.flatMap(d=>d.rows.map(r=>[d.user.name,r.day,r.entry||d.user.entry,r.at,r.status,r.proof,r.attempt,r.hebrew,r.incident?.status||'']))]}];
-  if(currentInstitution().modules.payments&&(period.hebrew||currentInstitution().calendar==='civil')){const money=c=>c===null?'':c/100;sheets.push({name:'Pagos estimados',rows:[...header,['Empleado','Monto mensual MXN','Días base (divisor 30)','Base proporcional MXN','Valor falta (aprox.)','Faltas computadas','Ajuste estimado MXN','Adicional Pras aprobado MXN','Estado Pras','Total estimado MXN','Fecha de pago prevista','Observación'],...data.map(d=>[d.user.name,money(d.payment.baseCents),d.payment.coveredDays,money(d.payment.proportionalCents),money(d.payment.dailyCents),d.payment.absences,money(d.payment.discountCents),money(d.payment.sikumBonusCents||0),d.payment.sikumStatus||'Sin entregar',money(d.payment.netCents),d.payment.payDate,d.payment.baseCents===null?'Sin monto asignado':(d.payment.trackingIncomplete?'Historial incompleto; ':'')+(d.payment.pendingClose?'Periodo no cerrado; ':'')+(frozen?'Periodo cerrado; ':'')+'Estimación, no pago ejecutado'])]})}
+  if(currentInstitution().modules.payments&&(period.hebrew||currentInstitution().calendar==='civil')){const money=c=>c===null?'':c/100,cur=currentInstitution().currency;sheets.push({name:'Pagos estimados',rows:[...header,['Empleado','Monto mensual '+cur,'Días base (divisor '+(data[0]?.payment?.divisor??currentInstitution().divisor)+')','Base proporcional '+cur,'Valor falta (aprox.)','Faltas computadas','Ajuste estimado '+cur,'Adicional Pras aprobado '+cur,'Estado Pras','Total estimado '+cur,'Fecha de pago prevista','Observación'],...data.map(d=>[d.user.name,money(d.payment.baseCents),d.payment.coveredDays,money(d.payment.proportionalCents),money(d.payment.dailyCents),d.payment.absences,money(d.payment.discountCents),money(d.payment.sikumBonusCents||0),d.payment.sikumStatus||'Sin entregar',money(d.payment.netCents),d.payment.payDate,d.payment.baseCents===null?'Sin monto asignado':(d.payment.trackingIncomplete?'Historial incompleto; ':'')+(d.payment.pendingClose?'Periodo no cerrado; ':'')+(frozen?'Periodo cerrado; ':'')+'Estimación, no pago ejecutado'])]})}
   return new Response(xlsx(sheets),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="asistencia-'+period.id+'.xlsx"','cache-control':'no-store',...SECURITY}});
  }
  return fail('No encontrado',404);
 }
+const REMINDERS_PER_MINUTE=20;
 export async function remindArrivals(e){
  const now=local(),minute=min(now.time);await ensureNotifications(e);await ensurePersonalReminders(e);
  if(minute===0)await run(e,'DELETE FROM reminder_dispatches WHERE day<?',civil(Math.floor(Date.parse(now.day+'T12:00:00Z')/86400000)-7));
- const directory=await sederDirectory(e),people=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history,(SELECT value FROM settings WHERE key='notification-prefs:'||staff.id) notification_prefs FROM staff WHERE role='employee' AND active=1 AND (EXISTS(SELECT 1 FROM push_subscriptions WHERE user_id=staff.id) OR EXISTS(SELECT 1 FROM settings k JOIN push_subscriptions p ON p.user_id=json_extract(k.value,'$.account') WHERE k.key='seder-link:'||staff.id))");
+ const subscriptions=await all(e,'SELECT p.* FROM push_subscriptions p JOIN staff s ON s.id=p.user_id WHERE s.active=1');if(!subscriptions.length)return;
+ const directory=await sederDirectory(e),subscribed=new Set(subscriptions.map(x=>x.user_id)),linkOf=new Map(directory.links.map(l=>[l.profile,l]));
+ const staff=await all(e,"SELECT staff.*,(SELECT value FROM settings WHERE key='staff-profile:'||staff.id) profile_history,(SELECT value FROM settings WHERE key='notification-prefs:'||staff.id) notification_prefs FROM staff WHERE role='employee' AND active=1"),byId=new Map(staff.map(x=>[x.id,x])),people=staff.filter(x=>subscribed.has(linkOf.get(x.id)?.account||x.id));
  if(!people.length)return;
- const subscriptions=await all(e,'SELECT p.* FROM push_subscriptions p JOIN staff s ON s.id=p.user_id WHERE s.active=1'),registered=new Set((await all(e,'SELECT user_id FROM attendance WHERE day=?',now.day)).map(x=>x.user_id));
- const policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),period=activePeriod(now.day),policy=await prasPolicy(e),prasDue=period.end===now.day;
+ const registered=new Set((await all(e,'SELECT user_id FROM attendance WHERE day=?',now.day)).map(x=>x.user_id)),policies=await policiesFor(e),exceptions=await exceptionsFor(e,{start:now.day,end:now.day}),schedules=await schedulesFor(e),period=activePeriod(now.day),policy=await prasPolicy(e),prasDue=period.end===now.day;
  const prasItems=prasDue?await sikumRows(e,period.id):[],prasClosed=prasDue&&!!await one(e,'SELECT 1 FROM period_closures WHERE period=?',period.id),deliveries=[];
+ const plan=new Map(),starting=new Map(),closing=new Map(),bump=(map,key)=>map.set(key,(map.get(key)||0)+1);
+ for(const user of people){if(now.day<user.start_day||now.day<user.tracking_start||registered.has(user.id)||dayException(user,now.day,exceptions,policies))continue;const schedule=workSchedule(user,now.day,schedules),entry=min(schedule.entry),limit=entry+schedule.grace;plan.set(user.id,{schedule,entry,limit});bump(starting,entry);bump(closing,limit)}
  for(const user of people){
   if(now.day<user.start_day)continue;
-  const link=directory.links.find(l=>l.profile===user.id),owner=link?.account||user.id,primary=people.find(p=>p.id===owner),saved=primary?.notification_prefs?JSON.parse(primary.notification_prefs):{},preferences={...notificationDefaults,...saved,deadline:saved.deadline??saved.reminders??notificationDefaults.deadline},candidates=[];
+  const link=linkOf.get(user.id),owner=link?.account||user.id,saved=byId.get(owner)?.notification_prefs?JSON.parse(byId.get(owner).notification_prefs):{},preferences={...notificationDefaults,...saved,deadline:saved.deadline??saved.reminders??notificationDefaults.deadline},candidates=[];
   const individualPolicy=sederPras(directory,user.id,policy,period.start);if(prasDue&&!prasClosed&&preferences.pras&&minute>=min(individualPolicy.reminder_time)){const message=prasReminderMessage(individualPolicy,prasItems.find(x=>x.user_id===user.id),period);if(message)candidates.push({id:'pras:'+user.id+':'+period.id,category:'pras',period:period.id,...message})}
-  if(now.day>=user.tracking_start&&!dayException(user,now.day,exceptions,policies)&&!registered.has(user.id)){
-   const schedule=workSchedule(user,now.day,schedules),entry=min(schedule.entry),limit=entry+schedule.grace,warning=limit-1,combined=warning===entry&&preferences.reminders&&preferences.deadline;
-   if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<3)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Toca este aviso para registrar tu llegada al estar en la institución.',tapToCheckin:true});
-   if(preferences.deadline&&minute===warning)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:'Falta un minuto para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Toca este aviso para registrarte si ya estás en la institución.',tapToCheckin:true});
+  if(plan.has(user.id)){
+   // Large groups sharing one schedule need more than a minute: open the window earlier and state the real time left.
+   const {schedule,entry,limit}=plan.get(user.id),warning=limit-1,left=limit-minute,early=Math.floor((closing.get(limit)-1)/REMINDERS_PER_MINUTE),window=Math.max(3,Math.ceil(starting.get(entry)/REMINDERS_PER_MINUTE)),combined=warning===entry&&preferences.reminders&&preferences.deadline;
+   if(preferences.reminders&&!combined&&minute>=entry&&minute-entry<window)candidates.push({id:'arrival:'+user.id+':'+now.day,category:'reminders',title:'Recuerda registrar tu llegada',body:'Tu horario de estudio comienza a las '+schedule.entry+'. Toca este aviso para registrar tu llegada al estar en la institución.',tapToCheckin:true});
+   if(preferences.deadline&&minute<=warning&&minute>=warning-early)candidates.push({id:'deadline:'+user.id+':'+now.day,category:'deadline',title:left===1?'Falta un minuto para tu límite de llegada':'Faltan '+left+' minutos para tu límite de llegada',body:(combined?'Tu horario comienza ahora. ':'')+'Todavía no registraste tu llegada. Tu límite es '+String(Math.floor(limit/60)%24).padStart(2,'0')+':'+String(limit%60).padStart(2,'0')+'. Toca este aviso para registrarte si ya estás en la institución.',tapToCheckin:true});
   }
   for(const candidate of candidates)deliveries.push({notice:{...candidate,user:owner,day:now.day,...link&&link.profile!==link.account?{seder:user.id,title:(directory.groups.find(g=>g.id===link.group)?.name||'Seder')+' · '+candidate.title}:{}},subscriptions:subscriptions.filter(x=>x.user_id===owner),preferences});
  }
  if(!deliveries.length)return;
- const candidateIds=deliveries.slice(0,80).map(item=>item.notice.id);
- const prior=new Map((await all(e,'SELECT id,delivered,attempts,last_attempt FROM reminder_dispatches WHERE day=? UNION ALL SELECT id,1 AS delivered,1 AS attempts,0 AS last_attempt FROM notices WHERE id IN ('+candidateIds.map(()=>'?').join(',')+')',now.day,...candidateIds)).map(row=>[row.id,row]));
+ const prior=new Map((await all(e,'SELECT id,delivered,attempts,last_attempt FROM reminder_dispatches WHERE day=? UNION ALL SELECT id,1 AS delivered,1 AS attempts,0 AS last_attempt FROM notices WHERE id IN (SELECT value FROM json_each(?))',now.day,JSON.stringify(deliveries.map(item=>item.notice.id)))).map(row=>[row.id,row]));
  const eligible=deliveries.filter(item=>{const row=prior.get(item.notice.id);return !row||!row.delivered&&row.attempts<3&&row.last_attempt<=Date.now()-60000});
  const rank=item=>item.notice.category==='deadline'?0:prior.has(item.notice.id)?3:item.notice.category==='reminders'?1:2;eligible.sort((a,b)=>rank(a)-rank(b));
- // Bound sends per invocation to keep D1/provider calls within the free worker budget.
- await Promise.allSettled(eligible.slice(0,10).map(item=>deliverPersonalReminder(e,item.notice,item.subscriptions,item.preferences)));
+ await deliverPersonalReminders(e,eligible);
 }
-async function serveRequest(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);if(['/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(path)){const brand=await branding(e);const png=path==='/icon-192.png'?(brand.icon_small||brand.icon_png):brand.icon_png;if(png)return new Response(Uint8Array.from(atob(png.split(',')[1]),c=>c.charCodeAt(0)),{headers:{...SECURITY,'Content-Type':'image/png','Cache-Control':'no-cache'}})}if(path==='/theme.css')return new Response(themeCSS(currentInstitution()),{headers:{...SECURITY,'Content-Type':'text/css','Cache-Control':'no-cache'}});if(path==='/manifest.json'){const brand=await branding(e);return json({id:'/',name:brand.name,short_name:brand.name,start_url:'/',scope:'/',display:'standalone',background_color:'#ffffff',theme_color:currentInstitution().primary,icons:[...(brand.icon_small?[{src:'/icon-192.png',sizes:'192x192',type:'image/png',purpose:'any'}]:[]),...(brand.icon_png?[{src:'/icon-512.png',sizes:'512x512',type:'image/png',purpose:'any'}]:[]),{src:'/app-icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any'}]})}if(path==='/app-icon.svg'){const brand=await branding(e),initials=brand.name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').replace(/[^A-Za-z0-9א-ת]/g,'');const logo=typeof brand.logo==='string'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(brand.logo)||['/brand-icon.svg','/app-icon.svg'].includes(brand.logo)&&brand.logo!=='/app-icon.svg'?'<image href="'+brand.logo+'" x="32" y="32" width="448" height="448" preserveAspectRatio="xMidYMid meet"/>':'<text x="256" y="310" fill="white" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="180">'+initials+'</text>';return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="100" fill="'+currentInstitution().primary+'"/>'+logo+'</svg>',{headers:{...SECURITY,'Content-Type':'image/svg+xml','Cache-Control':'no-cache'}})}if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);let res=await e.ASSETS.fetch(r);if(['/','/index.html','/activar','/activar.html','/offline.html'].includes(path)&&res.headers.get('content-type')?.includes('text/html')){const brand=await branding(e),safe=brand.name.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));res=new Response((await res.text()).replaceAll('Kolel Melajim',safe).replaceAll('/brand-icon.svg','/app-icon.svg'),{status:res.status,headers:{'content-type':'text/html; charset=utf-8'}})}const headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual');return fail('Error del servidor',500)}}
+async function serveRequest(r,e,ctx){try{if(new URL(r.url).pathname.startsWith('/api/'))return await api(r,e,ctx);const path=new URL(r.url).pathname;if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);if(['/icon-192.png','/icon-512.png','/apple-touch-icon.png'].includes(path)){const brand=await branding(e);const png=path==='/icon-192.png'?(brand.icon_small||brand.icon_png):brand.icon_png;if(png)return new Response(Uint8Array.from(atob(png.split(',')[1]),c=>c.charCodeAt(0)),{headers:{...SECURITY,'Content-Type':'image/png','Cache-Control':'no-cache'}})}if(path==='/theme.css')return new Response(themeCSS(currentInstitution()),{headers:{...SECURITY,'Content-Type':'text/css','Cache-Control':'no-cache'}});if(path==='/manifest.json'){const brand=await branding(e);return json({id:'/',name:brand.name,short_name:brand.name,start_url:'/',scope:'/',display:'standalone',background_color:'#ffffff',theme_color:currentInstitution().primary,icons:[...(brand.icon_small?[{src:'/icon-192.png',sizes:'192x192',type:'image/png',purpose:'any'}]:[]),...(brand.icon_png?[{src:'/icon-512.png',sizes:'512x512',type:'image/png',purpose:'any'}]:[]),{src:'/app-icon.svg',sizes:'any',type:'image/svg+xml',purpose:'any'}]})}if(path==='/app-icon.svg'){const brand=await branding(e),initials=brand.name.split(/\s+/).slice(0,2).map(x=>x[0]).join('').replace(/[^A-Za-z0-9א-ת]/g,'');const logo=typeof brand.logo==='string'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(brand.logo)||['/brand-icon.svg','/app-icon.svg'].includes(brand.logo)&&brand.logo!=='/app-icon.svg'?'<image href="'+brand.logo+'" x="32" y="32" width="448" height="448" preserveAspectRatio="xMidYMid meet"/>':'<text x="256" y="310" fill="white" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="180">'+initials+'</text>';return new Response('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="100" fill="'+currentInstitution().primary+'"/>'+logo+'</svg>',{headers:{...SECURITY,'Content-Type':'image/svg+xml','Cache-Control':'no-cache'}})}if(!['/','/index.html','/app.js','/style.css','/manifest.json','/icon.svg','/icon-192.png','/icon-512.png','/apple-touch-icon.png','/sw.js','/offline.html','/offline','/index','/activar','/activar.html','/activar.js','/brand-icon.svg'].includes(path))return new Response('No encontrado',{status:404,headers:SECURITY});if(!['GET','HEAD'].includes(r.method))return fail('Método no autorizado',405);let res=await e.ASSETS.fetch(r);if(['/','/index.html','/activar','/activar.html','/offline.html'].includes(path)&&res.headers.get('content-type')?.includes('text/html')){const brand=await branding(e),safe=brand.name.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));res=new Response((await res.text()).replaceAll('Kolel Melajim',safe).replaceAll('/brand-icon.svg','/app-icon.svg'),{status:res.status,headers:{'content-type':'text/html; charset=utf-8'}})}const headers=new Headers(res.headers);for(const [k,v] of Object.entries(SECURITY))headers.set(k,v);if(['/sw.js','/','/index.html','/app.js','/style.css','/manifest.json'].includes(path))headers.set('Cache-Control','no-cache');return new Response(res.body,{status:res.status,headers})}catch(err){console.error('Error interno de Puntual',r.method,new URL(r.url).pathname,err?.name,String(err?.message||'').slice(0,200));return fail('Error del servidor',500)}}
 
 export default {
  scheduled(event,e,ctx){ctx.waitUntil(withInstitution(e,async scoped=>{
   if((await setting(scoped,'onboarding'))==='{"pending":true}')return;
-  await remindArrivals(scoped);
+  await remindArrivals(scoped);await drainPushQueue(scoped);
   let shared;
   await runCustomNotices(scoped,{scheduleFor:async user=>{
    const day=local().day;if(!shared)shared=await Promise.all([schedulesFor(scoped),exceptionsFor(scoped,{start:day,end:day}),policiesFor(scoped),all(scoped,'SELECT user_id FROM attendance WHERE day=?',day)]);
@@ -685,5 +729,5 @@ export default {
    return {...config,workday:day>=user.start_day&&!dayException(user,day,exceptions,policies),registered:attendance.some(x=>x.user_id===user.id)};
   }});
  }))},
- async fetch(r,e,ctx){try{return await withInstitution(e,scoped=>serveRequest(r,scoped,ctx))}catch{return fail('No se pudo cargar la configuración. Intenta nuevamente.',503)}}
+ async fetch(r,e,ctx){try{return await withInstitution(e,scoped=>serveRequest(r,scoped,ctx))}catch(err){console.error('Configuración no disponible',err?.name,String(err?.message||'').slice(0,200));return fail('No se pudo cargar la configuración. Intenta nuevamente.',503)}}
 };

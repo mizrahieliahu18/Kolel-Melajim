@@ -33,6 +33,7 @@ try{
   while(state.slots.length<capacity){const id='alta-'+recover.hex('slot-'+state.slots.length).slice(0,20);state.slots.push({id,uploaded:false});save()}
  }
  const missing=recover?state.slots.filter(slot=>!existing.some(x=>{const worker='institucion-'+slot.id;return x.name===worker+'-'+recovery(account,worker).dbSuffix})).length:Math.max(0,capacity-state.slots.length)+state.slots.filter(slot=>!existsSync(path.join(root,'instalaciones',slot.id,'estado-privado.json'))).length;
+ if(capacity>3)throw Error('El plan gratuito permite cinco tareas automáticas por cuenta: Kolel, portal y hasta tres cupos. Para más instituciones se necesita el plan de pago de Workers.');
  const required=(state.database_id?0:1)+missing;if(existing.length+required>10)throw Error('El alta superaría diez bases en esta cuenta. Revisa los cupos disponibles antes de continuar; no se creó ningún recurso.');
  if(!state.database_id){if(found)throw Error('Ya existe una base del portal sin estado local de propiedad.');const out=run(['d1','create',dbName,'--update-config=false']),match=out.match(/database_id["\s]*[=:]\s*"([a-f0-9-]{36})"/i)||out.match(/"uuid"\s*:\s*"([a-f0-9-]{36})"/i);if(!match)throw Error('No se reconoció el UUID del portal. Revisa Cloudflare antes de repetir.');state.database_id=match[1];state.account_id=account;state.worker=workerName;save()}
  config.d1_databases[0].database_id=state.database_id;saveConfig();run(['d1','execute',dbName,'--remote','--yes','--file',path.join(root,'portal/schema.sql')]);

@@ -31,6 +31,7 @@ try{
  freeze('2026-09-16T06:00:10Z');await check('location-check',{token:atMidnight.token,lat:19.4,lon:-99.1,accuracy:5},a,403,'192.0.2.8');
  assert.equal(db.prepare('SELECT COUNT(*) n FROM attendance').get().n,0);
  // Concurrent duplicate submissions: exactly one signed record and one audit event.
+ for(const day of ['2026-09-15'])await req('incidents',{day,reason:'Corte de señal'},a);
  const attempts=await Promise.all([req('checkin',{at:'00:00',user_id:mb.user.id},a),req('checkin',{at:'01:00'},a)]);
  assert.deepEqual(attempts.map(r=>r.status).sort(),[200,409]);tests+=2;
  const record=db.prepare('SELECT * FROM attendance').get();assert.equal(record.user_id,ma.user.id);assert.equal(record.day,'2026-09-16');assert.equal(record.at,'00:00:10');

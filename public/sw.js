@@ -35,6 +35,11 @@ self.addEventListener('push',event=>{event.waitUntil((async()=>{
  const actions=matching&&!n.seder&&['reminders','deadline'].includes(n.category)&&typeof Notification!=='undefined'&&Notification.maxActions>0?[{action:'checkin',title:'Registrarme'}]:[];
  await self.registration.showNotification(matching?(me.institutionName?me.institutionName+' · ':'')+n.title:'Tu institución',{body:matching?n.body:'Tienes un nuevo aviso. Inicia sesión para consultarlo.',icon:notificationIcon,badge:notificationIcon,tag:BASE+'notice-'+n.id,actions,data:{url,seder:n.seder,id:n.id,user:n.user,day:n.day,period:n.period,inbox:n.inbox,category:n.category,tapToCheckin:matching&&n.tapToCheckin===true}});
 })())});
+// The browser may replace a push address by itself; keep the same account linked without asking again.
+self.addEventListener('pushsubscriptionchange',event=>event.waitUntil((async()=>{
+ const key=event.oldSubscription?.options?.applicationServerKey||event.newSubscription?.options?.applicationServerKey,subscription=event.newSubscription||(key?await self.registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key}):null);if(!subscription)return;
+ await fetch(BASE+'api/push/subscribe',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({subscription:subscription.toJSON()})});
+})().catch(()=>{})));
 self.addEventListener('notificationclick',event=>{event.notification.close();event.waitUntil((async()=>{
  const data=event.notification.data||{},url=['reminders','deadline'].includes(data.category)?'/?registro=1':data.category==='pras'?prasDestination(data.period):data.category==='custom'&&data.inbox===false?'/':'/?avisos=1';
  if(/^[a-f0-9]{32}$/.test(data.seder||'')&&['reminders','deadline','pras'].includes(data.category)){await openDestination(url+'&seder='+data.seder);return}

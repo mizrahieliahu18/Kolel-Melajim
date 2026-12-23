@@ -20,6 +20,8 @@ async function request(path,data,cookie='',status=200,ip='192.0.2.5'){
  eq(r.status,status,path+' '+simulatedDay);assert.ok(qcount<=50,'D1 <=50 SQL statements per invocation: '+path+' '+qcount);return r
 }
 async function call(...a){return (await request(...a)).json()}
+// Unverified days must be explained before the next arrival.
+async function settle(cookie,today){for(let i=0;i<7;i++){const day=(await call('me',undefined,cookie)).pendingUnverified;if(!day||day>=today)return;await call('incidents',{day,reason:'Justificativo simulado'},cookie)}}
 async function login(username,isAdmin=false){const r=await request('login',{username,password,...(isAdmin?{code:await totp(env.ADMIN_TOTP_SECRET,Math.floor(Date.now()/30000))}:{})});return r.headers.get('set-cookie').split(';')[0]}
 const periods=monthOrder(5787).map(m=>period('H5787-'+String(m).padStart(2,'0'))),first=periods[0].start,last=periods.at(-1).end;
 const people=[],expected={},saved={},allCounts={},exports=[];
@@ -54,10 +56,10 @@ try{
     else{
      const k=(index*11+person.n*7)%43;const cookie=await (async()=>{freeze(day);return refresh(person,day)})();
      if(k===0||k===1||k===2){status='Sin registro';if(k===0){await call('incidents',{day,reason:'Incidencia simulada por interrupción de conexión'},cookie);accepted=true;incident='Aceptada'}else if(k===1){await call('incidents',{day,reason:'Incidencia simulada pendiente de revisión'},cookie);incident='Rechazada'}}
-     else if(k===3||k===4){const t=await call('checkin',{},cookie,200,'192.0.2.8');eq(t.location_required,true);if(k===4)await call('location-check',{token:t.token,unavailable:true},cookie,403,'192.0.2.8');status='No verificado'}
+     else if(k===3||k===4){await settle(cookie,day);const t=await call('checkin',{},cookie,200,'192.0.2.8');eq(t.location_required,true);if(k===4)await call('location-check',{token:t.token,unavailable:true},cookie,403,'192.0.2.8');status='No verificado'}
      else{
       const late=k>=5&&k<=10;freeze(day,late?'17:00:00':'13:55:00');status=late?'Retardo':'Puntual';
-      let result;if(k%4===0){const t=await call('checkin',{},cookie,200,'192.0.2.8');result=await call('location-check',{token:t.token,lat:19.40001,lon:-99.10001,accuracy:5,at:'00:00'},cookie,200,'192.0.2.8');proof='Ubicación puntual'}else{result=await call('checkin',{at:'00:00'},cookie);proof='Conexión autorizada'}
+      await settle(cookie,day);let result;const reason=late?'Demora simulada':undefined;if(k%4===0){const t=await call('checkin',{reason},cookie,200,'192.0.2.8');result=await call('location-check',{reason,token:t.token,lat:19.40001,lon:-99.10001,accuracy:5,at:'00:00'},cookie,200,'192.0.2.8');proof='Ubicación puntual'}else{result=await call('checkin',{at:'00:00',reason},cookie);proof='Conexión autorizada'}
       eq(result.status,status,day+' '+person.username);eq(result.proof,proof);assert.notEqual(result.at,'00:00');if(k===11){await call('checkin',{},cookie,409)}
      }
     }
@@ -68,12 +70,13 @@ try{
   freeze(p.nextPayDate,'16:00:00');admin=await login('admin',true);
   let d=await call('report?period='+p.id,undefined,admin);
   if(d.data.some(x=>x.rows.some(r=>r.incident?.status==='Pendiente')))await call('close',{period:p.id},admin,409);
-  for(const person of people){const rows=expected[p.id].get(person.id);for(const r of rows.filter(x=>x.incident))await call('incidents/review',{id:person.id,day:r.day,status:r.incident,note:'Resolución ficticia al cierre'},admin)}
+  for(const person of people){const rows=expected[p.id].get(person.id);for(const r of rows.filter(x=>x.incident&&x.status==='Sin registro'))await call('incidents/review',{id:person.id,day:r.day,status:r.incident,note:'Resolución ficticia al cierre'},admin)}
+  await call('incidents/accept-all',{period:p.id},admin);
   d=await call('report?period='+p.id,undefined,admin);eq(d.data.length,10);
   let total=0;
   for(const person of people){
    const data=d.data.find(x=>x.user.id===person.id),rows=expected[p.id].get(person.id);eq(data.rows.length,rows.length);
-   for(const [j,r] of rows.entries()){eq(data.rows[j].day,r.day);eq(data.rows[j].status,r.status);eq(data.rows[j].entry,r.entry);eq(data.rows[j].incident?.status||'',r.incident)}
+   for(const [j,r] of rows.entries()){eq(data.rows[j].day,r.day);eq(data.rows[j].status,r.status);eq(data.rows[j].entry,r.entry);if(['No verificado','Retardo'].includes(r.status))assert.ok(['','Aceptada'].includes(data.rows[j].incident?.status||''));else eq(data.rows[j].incident?.status||'',r.incident)}
    const absence=rows.filter(r=>r.status==='Sin registro'&&!r.accepted).length,rate=person.rate+(person.n===2&&pi>=6?150000:0),units=person.start<=p.start?30:rows.length,base=Math.round(rate*units/30),discount=Math.min(base,Math.round(rate*absence/30));
    eq(data.payment.coveredDays,units);eq(data.payment.absences,absence);eq(data.payment.netCents,base-discount);eq(data.payment.payDate,p.length===30?p.end:p.nextPayDate);eq(data.payment.pendingClose,false);
    const punctual=rows.filter(r=>r.status==='Puntual').length,denom=rows.filter(r=>['Puntual','Retardo','Sin registro','No verificado'].includes(r.status)).length;eq(data.summary.percent,denom?Math.round(punctual*100/denom):null);total+=data.payment.netCents;
