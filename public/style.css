@@ -224,3 +224,28 @@ html:has(body[data-login-screen]){scroll-padding-top:16px}
 @media(max-width:720px){.report-actions>label{flex:1 1 156px}.report-actions>.btn{flex:0 1 auto;padding:12px;gap:6px;font-size:.8125rem}.report-actions select{padding-left:10px;padding-right:28px;background-position:right 6px center}}
 @media(max-width:720px){.report-actions{flex-wrap:nowrap;gap:8px}.report-actions>label{flex:1 1 0;min-width:0}.report-actions>.btn{flex:none;padding:12px 10px;font-size:.75rem}}
 .other-institution{width:100%;margin-top:16px}
+
+/* Revisión de diseño: una sola caja de controles, un solo verde, sin adornos y nada menor a 12 px. */
+.eyebrow,.config-menu-heading .eyebrow{font-size:.8125rem;letter-spacing:0;text-transform:none;font-weight:650}
+.view-intro:empty{display:none}
+.report-toolbar:before{display:none}
+.report-actions .btn{background:var(--primary)}
+.report-actions .btn:active{background:var(--primary-hover)}
+.report-head{border:1px solid var(--line);border-radius:20px;background:#fff;margin-bottom:12px}
+.report-head .report-toolbar.is-compact,.report-head .seder-filter.is-compact{border:0;border-radius:0;background:none;margin:0}
+.report-head .report-toolbar.is-compact{padding:12px}
+.report-head .seder-filter.is-compact{border-top:1px solid var(--line);padding:4px 12px 4px 22px}
+.brand{min-height:44px}
+.tag{font-size:.75rem}
+@media(max-width:720px){
+.brand-text small{font-size:.75rem;max-width:none;white-space:nowrap}
+.simple-nav .bottom-label{font-size:.75rem}
+.simple-nav button.active .bottom-icon{background:transparent}
+.report-tabs button:nth-child(-n+2){grid-column:span 3}
+.report-tabs button:nth-child(n+3){grid-column:span 2}
+}
+@media(max-width:350px){.simple-nav .bottom-label{font-size:.6875rem}}
+.staff-card .tag,.tag.tag{font-size:.75rem}
+.brand-text{min-width:0}.brand-text small{overflow:hidden;text-overflow:ellipsis}
+@media(min-width:351px) and (max-width:720px){.report-tabs button{white-space:nowrap;font-size:.75rem;padding-inline:2px}}
+@media(max-width:380px){.report-actions{flex-wrap:wrap}.report-actions>label{flex:1 0 100%}.report-actions>.btn{flex:1 0 100%;font-size:.875rem}.brand-text small{font-size:.6875rem;letter-spacing:-.01em}.seder-filter.is-compact label{gap:8px}}
