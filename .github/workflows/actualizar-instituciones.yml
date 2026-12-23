@@ -1,6 +1,6 @@
 name: Actualizar instalaciones existentes
 # Único camino para publicar las instituciones y el portal. Solo se activa al cambiar este archivo.
-# 2026-12-23 (2): diseño nuevo, icono del Kolel y pantalla de inicio.
+# 2026-12-23 (3): menú, volver, calendario, aviso inmediato, notificaciones y números.
 on:
   workflow_dispatch:
   push:
